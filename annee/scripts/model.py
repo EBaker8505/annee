@@ -19,64 +19,95 @@ class VanillaVAE(nn.Module):
         modules = []
         if hidden_dims is None:
             hidden_dims = [32, 64, 128, 256, 512]
-        # Build Encoder
-        for h_dim in hidden_dims:
-            modules.append(
-                nn.Sequential(
-                    nn.Conv3d(in_channels, out_channels=h_dim,
-                              kernel_size= 3, stride= 2),
-                    nn.BatchNorm3d(h_dim),
-                    nn.LeakyReLU())
-            )
-            in_channels = h_dim
-        input_dim = self.mat_dim
-        for i in range(len(hidden_dims)):
-            input_dim = math.floor((input_dim-3)/2)+1
-        self.final_mat_dim = input_dim
-        self.encoder = nn.Sequential(*modules)
-        self.fc_mu = nn.Linear(hidden_dims[-1]*self.final_mat_dim**3, latent_dim)
-        self.fc_var = nn.Linear(hidden_dims[-1]*self.final_mat_dim**3, latent_dim)
-
+        # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 128!! ##
+        modules.append(nn.Sequential(
+            nn.Conv3d(in_channels, out_channels=hidden_dims[0],kernel_size= 3, stride= 1),
+            nn.BatchNorm3d(hidden_dims[0]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[0]x126x126x126
+        modules.append(nn.Sequential(
+            nn.Conv3d(hidden_dims[0],out_channels=hidden_dims[1],kernel_size = 3, stride=1),
+            nn.BatchNorm3d(hidden_dims[1]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[1]x124x124x124
+        self.enc1 = nn.Sequential(*modules)
+        modules = []
+        self.pool1 = nn.MaxPool3d(kernel_size=4,stride=4,padding=0,dilation=1,return_indices=True)
+        #^ OUTPUT Bxh[1]x31x31x31
+        modules.append(nn.Sequential(
+            nn.Conv3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
+            nn.BatchNorm3d(hidden_dims[2]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[2]x28x28x28
+        modules.append(nn.Sequential(
+            nn.Conv3d(hidden_dims[2],out_channels=hidden_dims[3],kernel_size = 3, stride=1),
+            nn.BatchNorm3d(hidden_dims[3]),
+            nn.LeakyReLU()))    
+        #^ OUTPUT Bxh[3]x26x26x26
+        self.enc2 = nn.Sequential(*modules)
+        modules = []
+        self.pool2 = nn.MaxPool3d(kernel_size=4,stride=2,padding=0,dilation=1,return_indices=True)
+        #^ OUTPUT Bxh[3]x12x12x12
+        modules.append(nn.Sequential(
+            nn.Conv3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 3, stride= 1),
+            nn.BatchNorm3d(hidden_dims[4]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[4]x10x10x10
+        modules.append(nn.Sequential(
+            nn.Conv3d(hidden_dims[4],out_channels=hidden_dims[4],kernel_size = 2, stride=2),
+            nn.BatchNorm3d(hidden_dims[4]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[4]x5x5x5
+        self.enc3 = nn.Sequential(*modules)
+        self.fc_mu = nn.Linear(hidden_dims[-1]*5**3, latent_dim)
+        self.fc_var = nn.Linear(hidden_dims[-1]*5**3, latent_dim)
         # Build Decoder
         modules = []
 
-        self.decoder_input = nn.Linear(latent_dim, hidden_dims[-1] * self.final_mat_dim**3)
+        self.decoder_input = nn.Linear(latent_dim, hidden_dims[-1] * 5**3)
 
         hidden_dims.reverse()
 
-        for i in range(len(hidden_dims) - 1):
-            modules.append(
-                nn.Sequential(
-                    nn.ConvTranspose3d(hidden_dims[i],
-                                       hidden_dims[i + 1],
-                                       kernel_size=3,
-                                       stride = 2),
-                    nn.BatchNorm3d(hidden_dims[i + 1]),
-                    nn.LeakyReLU())
-            )
-
-
-
-        self.decoder = nn.Sequential(*modules)
-        decode_mat_dim = self.final_mat_dim
-        for i in range(len(hidden_dims)):
-            decode_mat_dim = (decode_mat_dim-1)*2+3
-        pad_amount = self.mat_dim-2-decode_mat_dim
-        padding = [math.floor(pad_amount/2),math.ceil(pad_amount/2)]
-        self.final_layer = nn.Sequential(
-                            nn.ConvTranspose3d(hidden_dims[-1],
-                                               hidden_dims[-1],
-                                               kernel_size=3,
-                                               stride=2),
-                            nn.ConstantPad3d((padding[0],padding[1],padding[0],padding[1],padding[0],padding[1]),0),
-                            nn.ConvTranspose3d(hidden_dims[-1],
-                                               1,
-                                               kernel_size=3,
-                                               stride=1),
-                            nn.BatchNorm3d(1),
-                            nn.LeakyReLU(),
-                            nn.Tanh())
-
+        modules.append(nn.Sequential(
+            nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[0],kernel_size= 2, stride= 2),
+            nn.BatchNorm3d(hidden_dims[0]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[0]x10x10x10
+        modules.append(nn.Sequential(
+            nn.ConvTranspose3d(hidden_dims[0],out_channels=hidden_dims[1],kernel_size = 3, stride=1),
+            nn.BatchNorm3d(hidden_dims[1]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[1]x12x12x12
+        self.dec1 = nn.Sequential(*modules)
+        self.unpool1 = nn.MaxUnpool3d(kernel_size=4,stride=2,padding=0)
+        #^ OUTPUT Bxh[1]x26x26x26
+        modules = []
+        modules.append(nn.Sequential(
+            nn.ConvTranspose3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 3, stride= 1),
+            nn.BatchNorm3d(hidden_dims[2]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[2]x28x28x28
+        modules.append(nn.Sequential(
+            nn.ConvTranspose3d(hidden_dims[2],out_channels=hidden_dims[3],kernel_size = 4, stride=1),
+            nn.BatchNorm3d(hidden_dims[3]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[3]x31x31x31
+        self.dec2 = nn.Sequential(*modules)
+        self.unpool2 = nn.MaxUnpool3d(kernel_size=4,stride=4,padding=0)
+        #^ OUTPUT Bxh[3]x124x124
+        modules = []
+        modules.append(nn.Sequential(
+            nn.ConvTranspose3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 3, stride= 1),
+            nn.BatchNorm3d(hidden_dims[4]),
+            nn.LeakyReLU()))
+        #^ OUTPUT Bxh[4]x126x126x126
+        modules.append(nn.Sequential(
+            nn.ConvTranspose3d(hidden_dims[4],out_channels=1,kernel_size = 3, stride=1),
+            nn.BatchNorm3d(1),
+            nn.LeakyReLU(),
+            nn.Tanh()))
+        #^ OUTPUT Bx1x128x128x128
+        self.dec3 = nn.Sequential(*modules)
     def encode(self, input: torch.Tensor) -> list[torch.Tensor]:
         """
         Encodes the input by passing through the encoder network
@@ -84,8 +115,12 @@ class VanillaVAE(nn.Module):
         :param input: (Tensor) Input tensor to encoder [N x C x H x W]
         :return: (Tensor) List of latent codes
         """
-        #Necessary as otherwise input places its batch dimension in the wrong place#
-        result = self.encoder(input)
+
+        encode1 = self.enc1(input)
+        encode2, ind1 = self.pool1(encode1)
+        encode3 = self.enc2(encode2)
+        encode4, ind2 = self.pool2(encode3)
+        result = self.enc3(encode4)
         result = torch.flatten(result, start_dim=1)
 
         # Split the result into mu and var components
@@ -93,9 +128,9 @@ class VanillaVAE(nn.Module):
         mu = self.fc_mu(result)
         log_var = self.fc_var(result)
 
-        return [mu, log_var]
+        return [mu, log_var, ind1, ind2]
 
-    def decode(self, z: torch.Tensor) -> torch.Tensor:
+    def decode(self, z: torch.Tensor, ind1, ind2) -> torch.Tensor:
         """
         Maps the given latent codes
         onto the image space.
@@ -103,9 +138,12 @@ class VanillaVAE(nn.Module):
         :return: (Tensor) [B x C x H x W]
         """
         result = self.decoder_input(z)
-        result = result.view(-1, 512, self.final_mat_dim, self.final_mat_dim, self.final_mat_dim)
-        result = self.decoder(result)
-        result = self.final_layer(result)
+        result = result.view(-1, 512, 5, 5, 5)
+        decode1 = self.dec1(result)
+        decode2 = self.unpool1(decode1, ind2)
+        decode3 = self.dec2(decode2)
+        decode4 = self.unpool2(decode3, ind1)
+        result = self.dec3(decode4)
         return result
 
     def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
@@ -122,9 +160,9 @@ class VanillaVAE(nn.Module):
 
     def forward(self, input: torch.Tensor, **kwargs) -> list[torch.Tensor]:
         input.unsqueeze_(1)
-        mu, log_var = self.encode(input)
+        mu, log_var, ind1, ind2 = self.encode(input)
         z = self.reparameterize(mu, log_var)
-        return  [self.decode(z), input, mu, log_var]
+        return  [self.decode(z, ind1, ind2), input, mu, log_var]
 
     def loss_function(self,
                       *args,

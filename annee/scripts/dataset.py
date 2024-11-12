@@ -38,7 +38,7 @@ class EDDataset(Dataset):
         dims = tensor.size()
         for i, dim in enumerate(dims):
             if dim >= self.mat_dim:
-                print("Did not append matrix - too large")
+                print("Matrix too large, interpolating...")
                 error = True
             else:
                 pad_dims[2*i] = math.ceil((self.mat_dim-dim)/2)
@@ -47,6 +47,8 @@ class EDDataset(Dataset):
         if not error:
             ret_tensor = f.pad(tensor, tuple(pad_dims))
         else:
-            ret_tensor = torch.zeros((self.mat_dim,self.mat_dim,self.mat_dim))
+            tensor.unsqueeze_(0)
+            tensor.unsqueeze_(0)
+            ret_tensor = f.interpolate(tensor, (self.mat_dim,self.mat_dim,self.mat_dim))[0][0]
         return ret_tensor
 

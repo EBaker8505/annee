@@ -5,8 +5,12 @@ import scipy.stats as stats
 import torch
 import matplotlib.tri as mtri
 from matplotlib import cm
+from skimage import measure
 import math
 from torch.nn import functional as f
+from scipy.stats import special_ortho_group as SO
+from scipy.ndimage import rotate
+import random
 def singleFreq():
     fig = plt.figure(figsize=(10, 10), dpi=80)
     ax0 = fig.add_subplot(2,2,1,projection='3d')
@@ -67,7 +71,7 @@ def show_sim_mat(mat_list):
     plt.colorbar()
     plt.savefig("sim_mat.png")
 
-def show_density(input_mat):
+def show_density_2d(input_mat):
     fig = plt.figure()
     for i in range(4):
         slice = i*15
@@ -99,5 +103,51 @@ def show_density(input_mat):
     # x,y,z = np.meshgrid(x,x,x)
     # ax.scatter(x,y,z,marker=".",linewidths=0.01,c=abs(input_mat.flatten()/40))
     plt.savefig("ExampleED.png")
-    
-show_density(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/scdp/annie/scripts/0123matrices.pt")[0])
+
+def show_density(input_mat):
+    input_mat = input_mat.detach().numpy()
+    fig = plt.figure(figsize=(40,40))
+    ax = fig.add_subplot(221,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    plt.axis('off')
+    input_mat = np.rot90(input_mat, 1, axes=(0,1))
+    ax = fig.add_subplot(222,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    plt.axis('off')
+    input_mat = np.rot90(input_mat, 1, axes=(0,2))
+    ax = fig.add_subplot(223,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    plt.axis('off')
+    input_mat = np.rot90(input_mat, 1, axes=(1,2))
+    ax = fig.add_subplot(224,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    plt.axis('off')
+    plt.savefig("ExampleEDNonRot.png",bbox_inches='tight')
+
+def show_density_randn(input_mat):
+    pad_dims = [0,0,0,0,0,0]
+    dims = input_mat.size()
+    for i, dim in enumerate(dims):
+        pad_dims[2*i] = math.ceil((128-dim)/2) 
+        pad_dims[2*i+1] = math.floor((128-dim)/2)
+        pad_dims.reverse()   
+    input_mat = f.pad(input_mat, tuple(pad_dims))
+    input_mat = input_mat.detach().numpy()
+    theta = random.randint(0,360)
+    psi = random.randint(0,360)
+    phi = random.randint(0,360)
+    plot_mat = rotate(input_mat, theta, (1,0), reshape=False)
+    plot_mat = rotate(plot_mat, phi, (2,0), reshape=False)
+    plot_mat = rotate(plot_mat, psi, (2,1), reshape=False)
+    fig = plt.figure(figsize=(40,40))
+    ax = fig.add_subplot(122,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1, spacing=(0.01,0.01,0.01))
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    plt.axis('off')
+    plt.savefig("ExampleED.png",bbox_inches='tight')
+show_density_randn(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/0000matrices.pt")[0])
+#show_density(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/0000matrices.pt")[0])

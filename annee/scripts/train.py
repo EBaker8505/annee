@@ -11,7 +11,10 @@ import argparse
 from pathlib import Path
 import matplotlib
 from matplotlib import pyplot as plt
-from model import VanillaVAE
+from model_rewrite import VanillaVAE
+import scipy
+from scipy.ndimage import rotate
+import random
 parser = argparse.ArgumentParser()
 parser.add_argument("--data_path",
                     type=Path,
@@ -54,15 +57,24 @@ def train_one_epoch(epoch_index, tb_writer):
         # Zero your gradients for every batch!
         optimizer.zero_grad()
         # Make predictions for this batch
+        #Rotates data at arbitrary angle#
+        for tensor in data:
+            input_mat = tensor.detach().numpy()
+            theta = random.randint(0,360)
+            psi = random.randint(0,360)
+            phi = random.randint(0,360)
+            input_mat = rotate(input_mat, theta, (1,0), reshape=False)
+            input_mat = rotate(input_mat, phi, (2,0), reshape=False)
+            input_mat = rotate(input_mat, psi, (2,1), reshape=False)
+            tensor = torch.tensor(input_mat)
         output, input, mu, log_var = model(data)
-
         # Compute the loss and its gradients
-        loss = model.loss_function(output, input, mu, log_var)['loss']
+        loss_out = model.loss_function(output, input, mu, log_var)
+        loss = loss_out['loss']
         loss.backward()
-
+        print("Recon Loss: ", loss_out['Reconstruction_Loss'], "KLD Loss: ", loss_out['KLD'])
         # Adjust learning weights
         optimizer.step()
-
         # Gather data and report
         running_loss += loss.item()
         if i % 1000 == 999:
@@ -71,7 +83,6 @@ def train_one_epoch(epoch_index, tb_writer):
             tb_x = epoch_index * len(training_loader) + i + 1
             tb_writer.add_scalar('Loss/train', last_loss, tb_x)
             running_loss = 0.
-
     return last_loss
 
 if __name__ == "__main__":
