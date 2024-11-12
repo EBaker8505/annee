@@ -1,17 +1,15 @@
 import torch
-# import torchvision
-# import torchvision.transforms as transforms
 import json
 from torch.utils.data import Subset
 from torch.utils.data import DataLoader
-from torch.utils.tensorboard import SummaryWriter
+import wandb
 from datetime import datetime
 from dataset import EDDataset
 import argparse
 from pathlib import Path
 import matplotlib
 from matplotlib import pyplot as plt
-from model_rewrite import VanillaVAE
+from model import VanillaVAE
 import scipy
 from scipy.ndimage import rotate
 import random
@@ -46,10 +44,11 @@ def CreateDataLoader(data_path,mat_dim,splits_path,split_type):
     return loader
 
 
-def train_one_epoch(epoch_index, tb_writer):
+def train_one_epoch(epoch_index):
     running_loss = 0.
     last_loss = 0.
-
+    wandb.login()
+    wandb.init(project="First Training Attempt", config={"learning_rate":0.001,"epochs":10})
     # Here, we use enumerate(training_loader) instead of
     # iter(training_loader) so that we can track the batch
     # index and do some intra-epoch reporting
@@ -72,7 +71,7 @@ def train_one_epoch(epoch_index, tb_writer):
         loss_out = model.loss_function(output, input, mu, log_var)
         loss = loss_out['loss']
         loss.backward()
-        print("Recon Loss: ", loss_out['Reconstruction_Loss'], "KLD Loss: ", loss_out['KLD'])
+        wandb.log({"KLD Loss":loss_out['KLD'],"Reconstruction Loss":loss_out['Reconstruction_Loss'],"Loss":loss_out['loss']})
         # Adjust learning weights
         optimizer.step()
         # Gather data and report
@@ -80,9 +79,8 @@ def train_one_epoch(epoch_index, tb_writer):
         if i % 1000 == 999:
             last_loss = running_loss / 1000 # loss per batch
             print('  batch {} loss: {}'.format(i + 1, last_loss))
-            tb_x = epoch_index * len(training_loader) + i + 1
-            tb_writer.add_scalar('Loss/train', last_loss, tb_x)
             running_loss = 0.
+    wandb.finish()
     return last_loss
 
 if __name__ == "__main__":
@@ -91,7 +89,6 @@ if __name__ == "__main__":
     training_loader = CreateDataLoader(data_path,mat_dim,splits_path,"train")
     validation_loader = CreateDataLoader(data_path,mat_dim,splits_path,"validation")
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    writer = SummaryWriter('runs/fashion_trainer_{}'.format(timestamp))
     epoch_number = 0
 
     EPOCHS = 5
@@ -103,7 +100,7 @@ if __name__ == "__main__":
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, writer)
+        avg_loss = train_one_epoch(epoch_number)
 
         running_vloss = 0.0
         # Set the model to evaluation mode, disabling dropout and using population
@@ -124,14 +121,7 @@ if __name__ == "__main__":
 
         # Log the running loss averaged per batch
         # for both training and validation
-        writer.add_scalars('Training vs. Validation Loss',
-                        { 'Training' : avg_loss, 'Validation' : avg_vloss },
-                        epoch_number + 1)
-        fig = plt.figure(figsize=(12,48))
-        ax = fig.add_subplot()
-        ax.plot([1,2,3,4,5,6,7,8],[1,4,5,3,6,7,8,9])
-        writer.add_figure('training loss', fig)
-        writer.flush()
+
 
         # Track best performance, and save the model's state
         if avg_vloss < best_vloss:
