@@ -13,12 +13,10 @@ class VanillaVAE(nn.Module):
                  hidden_dims: list = None,
                  **kwargs) -> None:
         super(VanillaVAE, self).__init__()
-
+        self.anneal = 0
         self.latent_dim = latent_dim
         self.mat_dim = mat_dim
         modules = []
-        if hidden_dims is None:
-            hidden_dims = [32, 64, 128, 256, 512]
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 128!! ##
         modules.append(nn.Sequential(
             nn.Conv3d(in_channels, out_channels=hidden_dims[0],kernel_size= 3, stride= 1),
@@ -127,7 +125,7 @@ class VanillaVAE(nn.Module):
         # of the latent Gaussian distribution
         mu = self.fc_mu(result)
         log_var = self.fc_var(result)
-
+        log_var = torch.clamp(log_var, max = 10)
         return [mu, log_var, ind1, ind2]
 
     def decode(self, z: torch.Tensor, ind1, ind2) -> torch.Tensor:
@@ -184,8 +182,8 @@ class VanillaVAE(nn.Module):
 
         kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
 
-        loss = recons_loss + 0.3 * kld_loss
-        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD':-kld_loss.detach()}
+        loss = recons_loss + self.anneal * kld_loss
+        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach()}
 
     def sample(self,
                num_samples:int,

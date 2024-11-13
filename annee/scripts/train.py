@@ -13,24 +13,21 @@ from model import VanillaVAE
 import scipy
 from scipy.ndimage import rotate
 import random
+import yaml
 parser = argparse.ArgumentParser()
 parser.add_argument("--data_path",
                     type=Path,
                     help="Path to the data folder.",)
-parser.add_argument("--mat_dim",
-                    type=int,
-                    help="Size of matrices.",)
+parser.add_argument("--checkpoint_path",
+                    type=Path,
+                    help="Location of checkpoint to load from, if does not exist will create a new file.",)
 parser.add_argument("--splits_path",
                     type=Path,
                     help="Path to datasplits json file.",)
-parser.add_argument("--model_save",
-                    type=Path,
-                    help="Loacation of file to save model to.")
 args: argparse.Namespace = parser.parse_args()
 data_path = args.data_path
-mat_dim = args.mat_dim
+check_path = args.checkpoint_path
 splits_path = args.splits_path
-model_save = args.model_save
 
 def CreateDataLoader(data_path,mat_dim,splits_path,split_type):
     mat_list = []
@@ -43,32 +40,35 @@ def CreateDataLoader(data_path,mat_dim,splits_path,split_type):
     loader = DataLoader(split_dataset,batch_size=10,shuffle=True,num_workers=2)
     return loader
 
-
+def rotate_input(tensor):
+    input_mat = tensor.detach().numpy()
+    theta = random.randint(0,360)
+    psi = random.randint(0,360)
+    phi = random.randint(0,360)
+    input_mat = rotate(input_mat, theta, (1,0), reshape=False)
+    input_mat = rotate(input_mat, phi, (2,0), reshape=False)
+    input_mat = rotate(input_mat, psi, (2,1), reshape=False)
+    tensor = torch.tensor(input_mat)
+    return tensor
 def train_one_epoch(epoch_index):
     running_loss = 0.
     last_loss = 0.
-    wandb.login()
-    wandb.init(project="First Training Attempt", config={"learning_rate":0.001,"epochs":10})
     # Here, we use enumerate(training_loader) instead of
     # iter(training_loader) so that we can track the batch
     # index and do some intra-epoch reporting
     for i, data in enumerate(training_loader):
+        data.to(device)
         # Zero your gradients for every batch!
         optimizer.zero_grad()
         # Make predictions for this batch
         #Rotates data at arbitrary angle#
         for tensor in data:
-            input_mat = tensor.detach().numpy()
-            theta = random.randint(0,360)
-            psi = random.randint(0,360)
-            phi = random.randint(0,360)
-            input_mat = rotate(input_mat, theta, (1,0), reshape=False)
-            input_mat = rotate(input_mat, phi, (2,0), reshape=False)
-            input_mat = rotate(input_mat, psi, (2,1), reshape=False)
-            tensor = torch.tensor(input_mat)
+            rotate_input(tensor)
         output, input, mu, log_var = model(data)
         # Compute the loss and its gradients
         loss_out = model.loss_function(output, input, mu, log_var)
+        if model.anneal < 1 and loss_out['KLD']>0:
+            model.anneal+=0.1/loss_out['KLD']
         loss = loss_out['loss']
         loss.backward()
         wandb.log({"KLD Loss":loss_out['KLD'],"Reconstruction Loss":loss_out['Reconstruction_Loss'],"Loss":loss_out['loss']})
@@ -80,20 +80,34 @@ def train_one_epoch(epoch_index):
             last_loss = running_loss / 1000 # loss per batch
             print('  batch {} loss: {}'.format(i + 1, last_loss))
             running_loss = 0.
-    wandb.finish()
     return last_loss
 
 if __name__ == "__main__":
-    model = VanillaVAE(in_channels=1,latent_dim=64,mat_dim=mat_dim)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.001)
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    print(device)
+    config = yaml.safe_load(open("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/config.yaml"))
+    lr = config['train']['learning_rate']
+    EPOCHS = config['train']['epochs']
+    h_dims = config['model']['hidden_dims']
+    latent_dim = config['model']['latent_dim']
+    mat_dim = config['model']['mat_dim']
+    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,hidden_dims=h_dims)
+    if check_path.exists():
+        model.load_state_dict(torch.load(check_path, weights_only=True))
+        print("Loaded model from checkpoint")
+    else:
+
+        print("No existing checkpoint found, loaded new model")
+    model.to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     training_loader = CreateDataLoader(data_path,mat_dim,splits_path,"train")
     validation_loader = CreateDataLoader(data_path,mat_dim,splits_path,"validation")
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     epoch_number = 0
-
-    EPOCHS = 5
-
     best_vloss = 1_000_000.
+
+    wandb.login()
+    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS})
 
     for epoch in range(EPOCHS):
         print('EPOCH {}:'.format(epoch_number + 1))
@@ -126,6 +140,7 @@ if __name__ == "__main__":
         # Track best performance, and save the model's state
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
-            torch.save(model.state_dict(), model_save)
+            torch.save(model.state_dict(), check_path)
 
         epoch_number += 1
+    wandb.finish()
