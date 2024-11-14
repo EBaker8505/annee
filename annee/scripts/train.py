@@ -24,12 +24,16 @@ parser.add_argument("--checkpoint_path",
 parser.add_argument("--splits_path",
                     type=Path,
                     help="Path to datasplits json file.",)
+parser.add_argument("--config",
+                    type=Path,
+                    help="Location of config.yaml file containing hyperparameters.")
 args: argparse.Namespace = parser.parse_args()
 data_path = args.data_path
 check_path = args.checkpoint_path
 splits_path = args.splits_path
+config_path = args.config
 
-def CreateDataLoader(data_path,mat_dim,splits_path,split_type):
+def CreateDataLoader(data_path,mat_dim,splits_path,split_type,batch_size):
     mat_list = []
     for path in data_path.iterdir():
         mat_list.append(path)
@@ -37,7 +41,7 @@ def CreateDataLoader(data_path,mat_dim,splits_path,split_type):
     with open(splits_path, "r") as ds:
         splits = json.load(ds)
     split_dataset = Subset(dataset, splits[split_type])
-    loader = DataLoader(split_dataset,batch_size=10,shuffle=True,num_workers=2)
+    loader = DataLoader(split_dataset,batch_size=batch_size,shuffle=True,num_workers=2)
     return loader
 
 def rotate_input(tensor):
@@ -57,13 +61,13 @@ def train_one_epoch(epoch_index):
     # iter(training_loader) so that we can track the batch
     # index and do some intra-epoch reporting
     for i, data in enumerate(training_loader):
-        data.to(device)
         # Zero your gradients for every batch!
         optimizer.zero_grad()
         # Make predictions for this batch
         #Rotates data at arbitrary angle#
         for tensor in data:
             rotate_input(tensor)
+        data = data.to(device)
         output, input, mu, log_var = model(data)
         # Compute the loss and its gradients
         loss_out = model.loss_function(output, input, mu, log_var)
@@ -84,13 +88,13 @@ def train_one_epoch(epoch_index):
 
 if __name__ == "__main__":
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    print(device)
-    config = yaml.safe_load(open("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/config.yaml"))
+    config = yaml.safe_load(open(config_path))
     lr = config['train']['learning_rate']
     EPOCHS = config['train']['epochs']
     h_dims = config['model']['hidden_dims']
     latent_dim = config['model']['latent_dim']
     mat_dim = config['model']['mat_dim']
+    batch_size = config['model']['batch_size']
     model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,hidden_dims=h_dims).to(device)
     if check_path.exists():
         model.load_state_dict(torch.load(check_path, weights_only=True))
@@ -99,14 +103,14 @@ if __name__ == "__main__":
 
         print("No existing checkpoint found, loaded new model")
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    training_loader = CreateDataLoader(data_path,mat_dim,splits_path,"train")
-    validation_loader = CreateDataLoader(data_path,mat_dim,splits_path,"validation")
+    training_loader = CreateDataLoader(data_path,mat_dim,splits_path,"train",batch_size)
+    validation_loader = CreateDataLoader(data_path,mat_dim,splits_path,"validation",batch_size)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     epoch_number = 0
     best_vloss = 1_000_000.
 
     wandb.login()
-    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS})
+    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="FirstTrial")
 
     for epoch in range(EPOCHS):
         print('EPOCH {}:'.format(epoch_number + 1))
@@ -123,6 +127,7 @@ if __name__ == "__main__":
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad():
             for i, vdata in enumerate(validation_loader):
+                vdata = vdata.to(device)
                 voutput, vinput, vmu, vlog_var = model(vdata)
 
             # Compute the loss and its gradients

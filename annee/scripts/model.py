@@ -156,7 +156,7 @@ class VanillaVAE(nn.Module):
         return eps * std + mu
 
     def forward(self, input: torch.Tensor, **kwargs) -> list[torch.Tensor]:
-        input.unsqueeze_(1)
+        input = input.unsqueeze(1)
         mu, log_var, ind1, ind2 = self.encode(input)
         z = self.reparameterize(mu, log_var)
         return  [self.decode(z, ind1, ind2), input, mu, log_var]
@@ -181,7 +181,7 @@ class VanillaVAE(nn.Module):
 
         kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
 
-        loss = recons_loss + self.anneal * kld_loss
+        loss = recons_loss + 0.3 * kld_loss
         return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach()}
 
     def sample(self,

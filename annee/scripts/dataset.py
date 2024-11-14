@@ -38,7 +38,6 @@ class EDDataset(Dataset):
         dims = tensor.size()
         for i, dim in enumerate(dims):
             if dim >= self.mat_dim:
-                print("Matrix too large, interpolating...")
                 error = True
             else:
                 pad_dims[2*i] = math.ceil((self.mat_dim-dim)/2)
