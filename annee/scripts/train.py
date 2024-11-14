@@ -91,14 +91,13 @@ if __name__ == "__main__":
     h_dims = config['model']['hidden_dims']
     latent_dim = config['model']['latent_dim']
     mat_dim = config['model']['mat_dim']
-    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,hidden_dims=h_dims)
+    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,hidden_dims=h_dims).to(device)
     if check_path.exists():
         model.load_state_dict(torch.load(check_path, weights_only=True))
         print("Loaded model from checkpoint")
     else:
 
         print("No existing checkpoint found, loaded new model")
-    model.to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     training_loader = CreateDataLoader(data_path,mat_dim,splits_path,"train")
     validation_loader = CreateDataLoader(data_path,mat_dim,splits_path,"validation")

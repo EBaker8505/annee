@@ -113,7 +113,6 @@ class VanillaVAE(nn.Module):
         :param input: (Tensor) Input tensor to encoder [N x C x H x W]
         :return: (Tensor) List of latent codes
         """
-
         encode1 = self.enc1(input)
         encode2, ind1 = self.pool1(encode1)
         encode3 = self.enc2(encode2)
