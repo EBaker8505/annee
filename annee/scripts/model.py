@@ -10,12 +10,14 @@ class VanillaVAE(nn.Module):
                  in_channels: int,
                  latent_dim: int,
                  mat_dim: int,
+                 kld_weight: float,
                  hidden_dims: list = None,
                  **kwargs) -> None:
         super(VanillaVAE, self).__init__()
         self.anneal = 0
         self.latent_dim = latent_dim
         self.mat_dim = mat_dim
+        self.kld_weight = kld_weight
         modules = []
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 128!! ##
         modules.append(nn.Sequential(
@@ -59,6 +61,7 @@ class VanillaVAE(nn.Module):
         self.enc3 = nn.Sequential(*modules)
         self.fc_mu = nn.Linear(hidden_dims[-1]*5**3, latent_dim)
         self.fc_var = nn.Linear(hidden_dims[-1]*5**3, latent_dim)
+
         # Build Decoder
         modules = []
 
@@ -181,7 +184,7 @@ class VanillaVAE(nn.Module):
 
         kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
 
-        loss = recons_loss + 0.3 * kld_loss
+        loss = recons_loss + self.kld_weight * kld_loss
         return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach()}
 
     def sample(self,

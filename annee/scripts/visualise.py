@@ -11,6 +11,22 @@ from torch.nn import functional as f
 from scipy.stats import special_ortho_group as SO
 from scipy.ndimage import rotate
 import random
+import argparse
+from pathlib import Path
+from model import VanillaVAE
+from scdp.data.dataset import LmdbDataset
+import lz4.frame
+from train import rotate_batch
+parser = argparse.ArgumentParser()
+parser.add_argument("--input_path",
+                    type=Path,
+                    help="Path to input matrix file.")
+parser.add_argument("--model_path",
+                    type=Path,
+                    help="Location where the model is stored.")
+args: argparse.Namespace = parser.parse_args()
+model_path = args.model_path
+#input_mat = torch.load(args.input_path)[random.randint(0,1000)]
 def singleFreq():
     fig = plt.figure(figsize=(10, 10), dpi=80)
     ax0 = fig.add_subplot(2,2,1,projection='3d')
@@ -104,50 +120,65 @@ def show_density_2d(input_mat):
     # ax.scatter(x,y,z,marker=".",linewidths=0.01,c=abs(input_mat.flatten()/40))
     plt.savefig("ExampleED.png")
 
-def show_density(input_mat):
-    input_mat = input_mat.detach().numpy()
-    fig = plt.figure(figsize=(40,40))
-    ax = fig.add_subplot(221,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
-    plt.axis('off')
-    input_mat = np.rot90(input_mat, 1, axes=(0,1))
-    ax = fig.add_subplot(222,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
-    plt.axis('off')
-    input_mat = np.rot90(input_mat, 1, axes=(0,2))
-    ax = fig.add_subplot(223,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
-    plt.axis('off')
-    input_mat = np.rot90(input_mat, 1, axes=(1,2))
-    ax = fig.add_subplot(224,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(input_mat, 1, spacing=(0.1,0.1,0.1))
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
-    plt.axis('off')
-    plt.savefig("ExampleEDNonRot.png",bbox_inches='tight')
-
-def show_density_randn(input_mat):
+def show_density_randn(input_mat, model):
+    spacing = 1e-6
     pad_dims = [0,0,0,0,0,0]
     dims = input_mat.size()
     for i, dim in enumerate(dims):
         pad_dims[2*i] = math.ceil((128-dim)/2) 
         pad_dims[2*i+1] = math.floor((128-dim)/2)
-        pad_dims.reverse()   
+        pad_dims.reverse()
+    size = torch.sum(input_mat)
     input_mat = f.pad(input_mat, tuple(pad_dims))
     input_mat = input_mat.detach().numpy()
-    theta = random.randint(0,360)
-    psi = random.randint(0,360)
-    phi = random.randint(0,360)
-    plot_mat = rotate(input_mat, theta, (1,0), reshape=False)
-    plot_mat = rotate(plot_mat, phi, (2,0), reshape=False)
-    plot_mat = rotate(plot_mat, psi, (2,1), reshape=False)
+    theta = 0
+    psi = 0
+    phi = 0
+    input_mat = rotate(input_mat, theta, (1,0), reshape=False)
+    input_mat = rotate(input_mat, phi, (2,0), reshape=False)
+    input_mat = rotate(input_mat, psi, (2,1), reshape=False)
+    input_mat = torch.from_numpy(input_mat)
+    ##PLOTTING STARTS HERE##
+    plot_mat = input_mat/size.item()
+    plot_mat = plot_mat.detach().numpy()
     fig = plt.figure(figsize=(40,40))
+    ax = fig.add_subplot(121,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-5, spacing=(spacing,spacing,spacing))
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    plt.axis('off')
+    input_mat = torch.tensor(input_mat).unsqueeze(0)
+    #output, _, _, _ = model(input_mat)
+    output = input_mat.unsqueeze(0)
+    size = torch.sum(output)
+    output = output/size.item()
+    plot_output = output[0][0].detach().numpy()
     ax = fig.add_subplot(122,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1, spacing=(0.01,0.01,0.01))
+    verts, faces,_,_ = measure.marching_cubes(plot_output, 1e-5, spacing=(spacing,spacing,spacing))
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
     plt.axis('off')
     plt.savefig("ExampleED.png",bbox_inches='tight')
-show_density_randn(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/0000matrices.pt")[0])
-#show_density(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/0000matrices.pt")[0])
+
+def draw_molecule():
+    fig = plt.figure()
+    ax = fig.add_subplot(111,projection="3d")
+    dataset = LmdbDataset(Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/qm9/data.0000.lmdb"))
+    data = dataset[0]
+
+    for i, atom_pos in enumerate(data.coords):
+        if data.atom_types[i] == 6:
+            c = "b"
+        if data.atom_types[i] == 7:
+            c = "r"
+        if data.atom_types[i] == 8:
+            c = "y"
+        if data.atom_types[i] == 1:
+            c = "g"
+        ax.scatter(atom_pos[0],atom_pos[1],atom_pos[2],s=data.atom_types[i]**2,c=c)
+    plt.savefig("Molecule1.png")
+
+model = VanillaVAE(in_channels=1,latent_dim=64,kld_weight=0.005,mat_dim=128,hidden_dims=[32, 64, 128, 256, 512])
+model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/SecondTrial/checkpoint_2.cfg", weights_only=True, map_location=torch.device('cpu')))
+load_mat = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/FirstTrial/testsubset.pt")[0]
+input_mat = load_mat.unsqueeze(0).repeat(16,1,1,1)
+input_mat = rotate_batch(input_mat,170,340,230)[0]
+show_density_randn(input_mat,model)

@@ -14,34 +14,33 @@ import scipy
 from scipy.ndimage import rotate
 import random
 import yaml
+from torch.optim.lr_scheduler import ExponentialLR
+from torch.nn import functional as f
 parser = argparse.ArgumentParser()
-parser.add_argument("--data_path",
+parser.add_argument("--train_path",
                     type=Path,
-                    help="Path to the data folder.",)
+                    help="Path to the train data folder.",
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/train_data"))
 parser.add_argument("--checkpoint_path",
                     type=Path,
-                    help="Location of checkpoint to load from, if does not exist will create a new file.",)
-parser.add_argument("--splits_path",
+                    help="Location of checkpoint to load from, if does not exist will create a new file.",
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Third/checkpoint.pt"))
+parser.add_argument("--validation_path",
                     type=Path,
-                    help="Path to datasplits json file.",)
+                    help="Path to the validation data folder.",
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/validation_data"))
 parser.add_argument("--config",
                     type=Path,
-                    help="Location of config.yaml file containing hyperparameters.")
+                    help="Location of config.yaml file containing hyperparameters.",
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Third/config.yaml"))
 args: argparse.Namespace = parser.parse_args()
-data_path = args.data_path
+train_path = args.train_path
 check_path = args.checkpoint_path
-splits_path = args.splits_path
+val_path = args.validation_path
 config_path = args.config
 
-def CreateDataLoader(data_path,mat_dim,splits_path,split_type,batch_size):
-    mat_list = []
-    for path in data_path.iterdir():
-        mat_list.append(path)
-    dataset = EDDataset(mat_list,mat_dim)
-    with open(splits_path, "r") as ds:
-        splits = json.load(ds)
-    split_dataset = Subset(dataset, splits[split_type])
-    loader = DataLoader(split_dataset,batch_size=batch_size,shuffle=True,num_workers=2)
+def CreateDataLoader(dataset,batch_size):
+    loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=4,prefetch_factor=4)
     return loader
 
 def rotate_input(tensor):
@@ -54,25 +53,50 @@ def rotate_input(tensor):
     input_mat = rotate(input_mat, psi, (2,1), reshape=False)
     tensor = torch.tensor(input_mat)
     return tensor
-def train_one_epoch(epoch_index):
+
+def get_rot_mat(theta,phi,psi):
+    tens1 = torch.tensor(1)
+    tens0 = torch.tensor(0)
+    RX = torch.stack([
+                    torch.stack([tens1, tens0, tens0]),
+                    torch.stack([tens0, torch.cos(theta), -torch.sin(theta)]),
+                    torch.stack([tens0, torch.sin(theta), torch.cos(theta)])]).reshape(3,3).to(device)
+
+    RY = torch.stack([
+                    torch.stack([torch.cos(phi), tens0, torch.sin(phi)]),
+                    torch.stack([tens0, tens1, tens0]),
+                    torch.stack([-torch.sin(phi), tens0, torch.cos(phi)])]).reshape(3,3).to(device)
+
+    RZ = torch.stack([
+                    torch.stack([torch.cos(psi), -torch.sin(psi), tens0]),
+                    torch.stack([torch.sin(psi), torch.cos(psi), tens0]),
+                    torch.stack([tens0, tens0, tens1])]).reshape(3,3).to(device)
+    rot_mat = torch.mm(RX,RY)
+    rot_mat = torch.mm(rot_mat,RZ)
+    return f.pad(rot_mat,(0,1,0,0)).unsqueeze(0).repeat(16,1,1)
+
+def rotate_batch(batch,theta,phi,psi):
+    rot_mat = get_rot_mat(torch.tensor(theta),torch.tensor(phi),torch.tensor(psi))
+    norm_grid = f.affine_grid(rot_mat,torch.Size((16,1,128,128,128)),align_corners=False)
+    rotated_mat = f.grid_sample(batch.unsqueeze(1),norm_grid,mode='bilinear',align_corners=False)
+    return rotated_mat.squeeze(1)
+
+def train_one_epoch():
     running_loss = 0.
     last_loss = 0.
-    # Here, we use enumerate(training_loader) instead of
-    # iter(training_loader) so that we can track the batch
-    # index and do some intra-epoch reporting
+        # Here, we use enumerate(training_loader) instead of
+        # iter(training_loader) so that we can track the batch
+        # index and do some intra-epoch reporting
     for i, data in enumerate(training_loader):
-        # Zero your gradients for every batch!
+        print("Pass")
+            # Zero your gradients for every batch!
         optimizer.zero_grad()
-        # Make predictions for this batch
-        #Rotates data at arbitrary angle#
-        for tensor in data:
-            rotate_input(tensor)
+            # Make predictions for this batch
         data = data.to(device)
+        data = rotate_batch(data,random.randint(0,360),random.randint(0,360),random.randint(0,360))
         output, input, mu, log_var = model(data)
         # Compute the loss and its gradients
         loss_out = model.loss_function(output, input, mu, log_var)
-        if model.anneal < 1 and loss_out['KLD']>0:
-            model.anneal+=0.1/loss_out['KLD']
         loss = loss_out['loss']
         loss.backward()
         wandb.log({"KLD Loss":loss_out['KLD'],"Reconstruction Loss":loss_out['Reconstruction_Loss'],"Loss":loss_out['loss']})
@@ -84,9 +108,12 @@ def train_one_epoch(epoch_index):
             last_loss = running_loss / 1000 # loss per batch
             print('  batch {} loss: {}'.format(i + 1, last_loss))
             running_loss = 0.
+    scheduler.step()
+    torch.save(model.state_dict(), check_path)
     return last_loss
 
 if __name__ == "__main__":
+    #LOAD HYPERPARAMS#
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     config = yaml.safe_load(open(config_path))
     lr = config['train']['learning_rate']
@@ -95,47 +122,55 @@ if __name__ == "__main__":
     latent_dim = config['model']['latent_dim']
     mat_dim = config['model']['mat_dim']
     batch_size = config['model']['batch_size']
-    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,hidden_dims=h_dims).to(device)
+    kld_weight = config['model']['kld_weight']
+
+    #LOAD DATASETS#
+    training_data = EDDataset(train_path)
+    validation_data = EDDataset(val_path)
+    training_loader = CreateDataLoader(training_data,batch_size)
+    validation_loader = CreateDataLoader(validation_data,batch_size)
+    
+    #LOAD MODEL#
+    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,kld_weight=kld_weight,hidden_dims=h_dims).to(device)
     if check_path.exists():
         model.load_state_dict(torch.load(check_path, weights_only=True))
         print("Loaded model from checkpoint")
     else:
-
         print("No existing checkpoint found, loaded new model")
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    training_loader = CreateDataLoader(data_path,mat_dim,splits_path,"train",batch_size)
-    validation_loader = CreateDataLoader(data_path,mat_dim,splits_path,"validation",batch_size)
+    scheduler = ExponentialLR(optimizer, gamma=0.9)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     epoch_number = 0
     best_vloss = 1_000_000.
 
     wandb.login()
-    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="FirstTrial")
+    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="SecondTrial")
 
     for epoch in range(EPOCHS):
         print('EPOCH {}:'.format(epoch_number + 1))
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number)
+        avg_loss = train_one_epoch()
 
         running_vloss = 0.0
-        # Set the model to evaluation mode, disabling dropout and using population
+        # Set the model to evaluation mode, disabling dropout and umath.sing population
         # statistics for batch normalization.
         model.eval()
-
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad():
-            for i, vdata in enumerate(validation_loader):
-                vdata = vdata.to(device)
-                voutput, vinput, vmu, vlog_var = model(vdata)
+            for data_path in val_path.iterdir():
+                data = torch.load(val_path)
+                for i, vdata in enumerate(validation_loader):
+                    vdata = vdata.to(device)
+                    voutput, vinput, vmu, vlog_var = model(vdata)
 
-            # Compute the loss and its gradients
-                vloss = model.loss_function(voutput, vinput, vmu, vlog_var)['loss']
-                running_vloss += vloss
+                # Compute the loss and its gradients
+                    vloss = model.loss_function(voutput, vinput, vmu, vlog_var)['loss']
+                    running_vloss += vloss
 
         avg_vloss = running_vloss / (i + 1)
-        print('LOSS train {} valid {}'.format(avg_loss, avg_vloss))
+        wandb.log({"AVG Loss":avg_loss,"AVG Validation Loss":avg_vloss})
 
         # Log the running loss averaged per batch
         # for both training and validation
