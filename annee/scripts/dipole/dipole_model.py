@@ -15,9 +15,11 @@ class DipoleNN(nn.Module):
         # BUILDING FORWARD PASS #
         layers = []
         layers.append(nn.Sequential(nn.Linear(self.in_channels,hidden_dims[0]),
+            nn.BatchNorm1d(hidden_dims[0]),
             nn.Softplus()))
         for i in range(len(hidden_dims)-1):
             layers.append(nn.Sequential(nn.Linear(hidden_dims[i],hidden_dims[i+1]),
+                nn.BatchNorm1d(hidden_dims[i+1]),
                 nn.Softplus()))
         layers.append(nn.Linear(hidden_dims[-1],1))
         self.forward_network = nn.Sequential(*layers)
