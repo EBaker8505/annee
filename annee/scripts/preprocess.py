@@ -18,7 +18,7 @@ parser.add_argument("--splits_path",
 parser.add_argument("--out_path",
                     type=Path,
                     help="Location of where to store large data files.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/matrices_large"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices"))
 args: argparse.Namespace = parser.parse_args()
 data_path = args.data_path
 splits_path = args.splits_path
@@ -62,7 +62,7 @@ def CalculateOnLmdb(lmdb_dir,index):
     return index
 
 if __name__ == "__main__":
-    for lmdb_dir in data_path.iterdir():
+    for lmdb_dir in sorted(data_path.iterdir()):
         if (lmdb_dir.name).split(".")[-1] == "lmdb":
             print(index, flush=True)
             dataset = LmdbDataset(lmdb_dir)   
@@ -104,7 +104,7 @@ if __name__ == "__main__":
                 index += 1
     torch.save(test_list,out_path / "testmatsfinal.pt")
     torch.save(test_indices,out_path / "testindsfinal.pt")
-    torch.save(validation_list,out_path / "validationmatsfinal.pt")
-    torch.save(validation_indices,out_path / "validationmatindsfinal.pt")
+    torch.save(train_list,out_path / "trainmatsfinal.pt")
+    torch.save(train_indices,out_path / "trainmatindsfinal.pt")
     torch.save(validation_list,out_path / "validationmatsfinal.pt")
     torch.save(validation_indices,out_path / "validationmatindsfinal.pt")

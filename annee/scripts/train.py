@@ -20,19 +20,19 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--train_path",
                     type=Path,
                     help="Path to the train data folder.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/train_data"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/train_data"))
 parser.add_argument("--checkpoint_path",
                     type=Path,
                     help="Location of checkpoint to load from, if does not exist will create a new file.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Third/checkpoint.pt"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/model.pt"))
 parser.add_argument("--validation_path",
                     type=Path,
                     help="Path to the validation data folder.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/validation_data"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data"))
 parser.add_argument("--config",
                     type=Path,
                     help="Location of config.yaml file containing hyperparameters.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Third/config.yaml"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/config.yaml"))
 args: argparse.Namespace = parser.parse_args()
 train_path = args.train_path
 check_path = args.checkpoint_path
@@ -40,7 +40,7 @@ val_path = args.validation_path
 config_path = args.config
 
 def CreateDataLoader(dataset,batch_size):
-    loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=4,prefetch_factor=4)
+    loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=1)
     return loader
 
 def rotate_input(tensor):
@@ -54,7 +54,7 @@ def rotate_input(tensor):
     tensor = torch.tensor(input_mat)
     return tensor
 
-def get_rot_mat(theta,phi,psi):
+def get_rot_mat(theta,phi,psi,batch_size):
     tens1 = torch.tensor(1)
     tens0 = torch.tensor(0)
     RX = torch.stack([
@@ -73,11 +73,11 @@ def get_rot_mat(theta,phi,psi):
                     torch.stack([tens0, tens0, tens1])]).reshape(3,3).to(device)
     rot_mat = torch.mm(RX,RY)
     rot_mat = torch.mm(rot_mat,RZ)
-    return f.pad(rot_mat,(0,1,0,0)).unsqueeze(0).repeat(16,1,1)
+    return f.pad(rot_mat,(0,1,0,0)).unsqueeze(0).repeat(batch_size,1,1)
 
-def rotate_batch(batch,theta,phi,psi):
-    rot_mat = get_rot_mat(torch.tensor(theta),torch.tensor(phi),torch.tensor(psi))
-    norm_grid = f.affine_grid(rot_mat,torch.Size((16,1,128,128,128)),align_corners=False)
+def rotate_batch(batch,theta,phi,psi,batch_size):
+    rot_mat = get_rot_mat(torch.tensor(theta),torch.tensor(phi),torch.tensor(psi),batch_size)
+    norm_grid = f.affine_grid(rot_mat,batch.unsqueeze(1).size(),align_corners=False)
     rotated_mat = f.grid_sample(batch.unsqueeze(1),norm_grid,mode='bilinear',align_corners=False)
     return rotated_mat.squeeze(1)
 
@@ -88,12 +88,11 @@ def train_one_epoch():
         # iter(training_loader) so that we can track the batch
         # index and do some intra-epoch reporting
     for i, data in enumerate(training_loader):
-        print("Pass")
             # Zero your gradients for every batch!
         optimizer.zero_grad()
             # Make predictions for this batch
         data = data.to(device)
-        data = rotate_batch(data,random.randint(0,360),random.randint(0,360),random.randint(0,360))
+        data = rotate_batch(data,random.randint(0,360),random.randint(0,360),random.randint(0,360),data.shape[0])
         output, input, mu, log_var = model(data)
         # Compute the loss and its gradients
         loss_out = model.loss_function(output, input, mu, log_var)
@@ -108,8 +107,8 @@ def train_one_epoch():
             last_loss = running_loss / 1000 # loss per batch
             print('  batch {} loss: {}'.format(i + 1, last_loss))
             running_loss = 0.
+            torch.save(model.state_dict(), check_path)
     scheduler.step()
-    torch.save(model.state_dict(), check_path)
     return last_loss
 
 if __name__ == "__main__":
@@ -118,12 +117,14 @@ if __name__ == "__main__":
     config = yaml.safe_load(open(config_path))
     lr = config['train']['learning_rate']
     EPOCHS = config['train']['epochs']
+    gamma = config['train']['gamma']
     h_dims = config['model']['hidden_dims']
     latent_dim = config['model']['latent_dim']
     mat_dim = config['model']['mat_dim']
     batch_size = config['model']['batch_size']
     kld_weight = config['model']['kld_weight']
-
+    print("Train params: ", config['train'])
+    print("Model params", config['model'])
     #LOAD DATASETS#
     training_data = EDDataset(train_path)
     validation_data = EDDataset(val_path)
@@ -138,16 +139,16 @@ if __name__ == "__main__":
     else:
         print("No existing checkpoint found, loaded new model")
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    scheduler = ExponentialLR(optimizer, gamma=0.9)
+    scheduler = ExponentialLR(optimizer, gamma=gamma)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     epoch_number = 0
     best_vloss = 1_000_000.
 
     wandb.login()
-    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="SecondTrial")
+    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="Training1")
 
     for epoch in range(EPOCHS):
-        print('EPOCH {}:'.format(epoch_number + 1))
+        print('EPOCH {}:'.format(epoch_number + 1), flush=True)
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
@@ -160,7 +161,6 @@ if __name__ == "__main__":
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad():
             for data_path in val_path.iterdir():
-                data = torch.load(val_path)
                 for i, vdata in enumerate(validation_loader):
                     vdata = vdata.to(device)
                     voutput, vinput, vmu, vlog_var = model(vdata)
@@ -180,6 +180,7 @@ if __name__ == "__main__":
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
             torch.save(model.state_dict(), check_path)
-
+            print(epoch_number, flush=True)
+            print("SAVED", flush=True)
         epoch_number += 1
     wandb.finish()

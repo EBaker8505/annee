@@ -14,6 +14,7 @@ import random
 import argparse
 from pathlib import Path
 from model import VanillaVAE
+from dipole.dipole_model import DipoleNN
 from scdp.data.dataset import LmdbDataset
 import lz4.frame
 from train import rotate_batch
@@ -121,40 +122,100 @@ def show_density_2d(input_mat):
     plt.savefig("ExampleED.png")
 
 def show_density_randn(input_mat, model):
-    spacing = 1e-6
-    pad_dims = [0,0,0,0,0,0]
-    dims = input_mat.size()
-    for i, dim in enumerate(dims):
-        pad_dims[2*i] = math.ceil((128-dim)/2) 
-        pad_dims[2*i+1] = math.floor((128-dim)/2)
-        pad_dims.reverse()
     size = torch.sum(input_mat)
-    input_mat = f.pad(input_mat, tuple(pad_dims))
-    input_mat = input_mat.detach().numpy()
-    theta = 0
-    psi = 0
-    phi = 0
-    input_mat = rotate(input_mat, theta, (1,0), reshape=False)
-    input_mat = rotate(input_mat, phi, (2,0), reshape=False)
-    input_mat = rotate(input_mat, psi, (2,1), reshape=False)
-    input_mat = torch.from_numpy(input_mat)
     ##PLOTTING STARTS HERE##
+    print(126,flush=True)
     plot_mat = input_mat/size.item()
     plot_mat = plot_mat.detach().numpy()
     fig = plt.figure(figsize=(40,40))
     ax = fig.add_subplot(121,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-5, spacing=(spacing,spacing,spacing))
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-9)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-7)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-5)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
+    print(137,flush=True)
     plt.axis('off')
     input_mat = torch.tensor(input_mat).unsqueeze(0)
-    #output, _, _, _ = model(input_mat)
-    output = input_mat.unsqueeze(0)
+    output, _, _, _ = model(input_mat)
+    print(141,flush=True)
     size = torch.sum(output)
     output = output/size.item()
-    plot_output = output[0][0].detach().numpy()
+    model_mat = output[0][0].detach().numpy()
     ax = fig.add_subplot(122,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(plot_output, 1e-5, spacing=(spacing,spacing,spacing))
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.7)
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-9)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.05, color="paleturquoise")
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-7)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="mediumslateblue")
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-5)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
+    print(152,flush=True)
+    plt.axis('off')
+    plt.savefig("ExampleED.png",bbox_inches='tight')
+
+def show_density_ontop(input_mat, model):
+    size = torch.sum(input_mat)
+    ##PLOTTING STARTS HERE##
+    print(126,flush=True)
+    plot_mat = input_mat/size.item()
+    plot_mat = plot_mat.detach().numpy()
+    fig = plt.figure(figsize=(40,40))
+    ax = fig.add_subplot(111,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-9)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.05, color="paleturquoise")
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-7)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.15, color="mediumslateblue")
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-5)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.5, color="blueviolet")
+    print(137,flush=True)
+    plt.axis('off')
+    input_mat = torch.tensor(input_mat).unsqueeze(0)
+    output, _, _, _ = model(input_mat)
+    print(141,flush=True)
+    size = torch.sum(output)
+    output = output/size.item()
+    model_mat = output[0][0].detach().numpy()
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-9)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.05, color="lightsalmon")
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-7)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.15, color="red")
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-5)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.5, color="maroon")
+    print(152,flush=True)
+    plt.axis('off')
+    plt.savefig("ExampleED.png",bbox_inches='tight')
+
+def show_density_randn(input_mat, model):
+    size = torch.sum(input_mat)
+    ##PLOTTING STARTS HERE##
+    print(126,flush=True)
+    plot_mat = input_mat/size.item()
+    plot_mat = plot_mat.detach().numpy()
+    fig = plt.figure(figsize=(40,40))
+    ax = fig.add_subplot(121,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-9)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-7)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-5)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
+    print(137,flush=True)
+    plt.axis('off')
+    input_mat = torch.tensor(input_mat).unsqueeze(0)
+    output, _, _, _ = model(input_mat)
+    print(141,flush=True)
+    size = torch.sum(output)
+    output = output/size.item()
+    model_mat = output[0][0].detach().numpy()
+    ax = fig.add_subplot(122,projection='3d')
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-9)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-7)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-5)
+    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
+    print(152,flush=True)
     plt.axis('off')
     plt.savefig("ExampleED.png",bbox_inches='tight')
 
@@ -176,9 +237,17 @@ def draw_molecule():
         ax.scatter(atom_pos[0],atom_pos[1],atom_pos[2],s=data.atom_types[i]**2,c=c)
     plt.savefig("Molecule1.png")
 
+def check_dipole(input_mat, dipole_model, model):
+    mu, log_var, _, _ = model.encode(input_mat)
+    dipole = dipole_model(torch.cat((mu,log_var),1))
+    print(dipole)
 model = VanillaVAE(in_channels=1,latent_dim=64,kld_weight=0.005,mat_dim=128,hidden_dims=[32, 64, 128, 256, 512])
-model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/SecondTrial/checkpoint_2.cfg", weights_only=True, map_location=torch.device('cpu')))
-load_mat = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/FirstTrial/testsubset.pt")[0]
-input_mat = load_mat.unsqueeze(0).repeat(16,1,1,1)
-input_mat = rotate_batch(input_mat,170,340,230)[0]
-show_density_randn(input_mat,model)
+model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/model.pt", weights_only=True, map_location=torch.device('cpu')))
+load_mat = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data/validationmatsfinal.pt")[0]
+# model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/dipole/FirstModel/model.pt", weights_only=True, map_location=torch.device('cpu')))
+# dipole_model = DipoleNN(in_channels=64*2,hidden_dims=[512, 1024, 512, 256, 128, 64, 32, 16])
+# dipole_model.eval()
+# dipole_model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/dipole/FirstModel/dipole_model.pt", weights_only=True, map_location=torch.device('cpu')))
+# check_dipole(load_mat.unsqueeze(0).unsqueeze(0),dipole_model,model)
+show_density_randn(load_mat,model)
+
