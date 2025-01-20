@@ -18,6 +18,10 @@ from dipole.dipole_model import DipoleNN
 from scdp.data.dataset import LmdbDataset
 import lz4.frame
 from train import rotate_batch
+import pickle
+from scipy.misc import derivative
+from torch.optim.lr_scheduler import ExponentialLR
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--input_path",
                     type=Path,
@@ -186,7 +190,7 @@ def show_density_ontop(input_mat, model):
     plt.axis('off')
     plt.savefig("ExampleED.png",bbox_inches='tight')
 
-def show_density_randn(input_mat, model):
+def show_density_randn(input_mat, model, out_string):
     size = torch.sum(input_mat)
     ##PLOTTING STARTS HERE##
     print(126,flush=True)
@@ -217,7 +221,7 @@ def show_density_randn(input_mat, model):
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
     print(152,flush=True)
     plt.axis('off')
-    plt.savefig("ExampleED.png",bbox_inches='tight')
+    plt.savefig(out_string,bbox_inches='tight')
 
 def draw_molecule():
     fig = plt.figure()
@@ -237,17 +241,132 @@ def draw_molecule():
         ax.scatter(atom_pos[0],atom_pos[1],atom_pos[2],s=data.atom_types[i]**2,c=c)
     plt.savefig("Molecule1.png")
 
-def check_dipole(input_mat, dipole_model, model):
-    mu, log_var, _, _ = model.encode(input_mat)
-    dipole = dipole_model(torch.cat((mu,log_var),1))
-    print(dipole)
-model = VanillaVAE(in_channels=1,latent_dim=64,kld_weight=0.005,mat_dim=128,hidden_dims=[32, 64, 128, 256, 512])
-model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/model.pt", weights_only=True, map_location=torch.device('cpu')))
-load_mat = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data/validationmatsfinal.pt")[0]
-# model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/dipole/FirstModel/model.pt", weights_only=True, map_location=torch.device('cpu')))
-# dipole_model = DipoleNN(in_channels=64*2,hidden_dims=[512, 1024, 512, 256, 128, 64, 32, 16])
-# dipole_model.eval()
-# dipole_model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/dipole/FirstModel/dipole_model.pt", weights_only=True, map_location=torch.device('cpu')))
-# check_dipole(load_mat.unsqueeze(0).unsqueeze(0),dipole_model,model)
-show_density_randn(load_mat,model)
+def check_dipole(input_mat_list, dipole_model, model, dipole_list):
+    calc_list = []
+    for input_mat in input_mat_list:
+        mu, log_var, _, _ = model.encode(input_mat.unsqueeze(0).unsqueeze(0))
+        dipole = dipole_model(torch.cat((mu,log_var),1))
+        calc_list.append(dipole.detach())
+        print("done")
+    torch.save(calc_list,"calc_dipoles.pt")
+    torch.save(dipole_list,"true_dipoles.pt")
 
+def compare_dipoles(dipole_list_one,dipole_list_two):
+    fig = plt.figure()
+    ax = fig.add_subplot((111))
+    ax.scatter(dipole_list_one,dipole_list_two,marker=".",linewidths=0.01)
+    ax.set_xlabel("ANNEE Dipole")
+    ax.set_ylabel("Calculated Dipole")
+    ax.set_title("Comparison of dipoles via machine learning/ab initio")
+    corr = stats.pearsonr(dipole_list_one,dipole_list_two)[0]
+    ax.text(0.5,0.5,"PearsonR: "+str(corr),horizontalalignment='center',verticalalignment='center', transform=ax.transAxes)
+    plt.savefig("DipoleComparison.png")
+
+def visualise_inference(inf_list_list): 
+    fig = plt.figure(figsize=(10,10))
+    ax = fig.add_subplot(111)
+    for inf_list in inf_list_list:
+        x = np.arange(len(inf_list))
+        num_above = 0
+        for i, score in enumerate(inf_list):
+            inf_list[i] = 100-score
+        ax.scatter(x,inf_list)
+        break
+    ax.set_xlim(0,2500)
+    plt.tick_params(axis='x',which='both',bottom=False,top=False,labelbottom=False)
+    plt.title("Inference of ANNEE")
+    plt.ylabel("Reconstruction Accuracy")
+    plt.savefig("Inference5th.png")
+
+def get_rot_align(dens):
+    size = dens.shape[0]/2
+    vector = [0,0,0]
+    for i, x in enumerate(dens):
+        for j, y in enumerate(x):
+            for k, z in enumerate(y):
+                vector[0]+=z*(i-size)
+                vector[1]+=z*(j-size)
+                vector[2]+=z*(k-size)
+    vector = torch.tensor(vector,dtype=torch.float32)/torch.tensor(vector).norm()
+    theta = torch.acos(torch.dot(vector,torch.tensor([1,0,0],dtype=torch.float32)))
+    psi = torch.acos(torch.dot(vector,torch.tensor([0,1,0],dtype=torch.float32)))
+    phi = torch.acos(torch.dot(vector,torch.tensor([0,0,1],dtype=torch.float32)))
+    return theta, psi, phi
+
+#VISUALISE DENSITY#
+# model = VanillaVAE(in_channels=1,latent_dim=2048,kld_weight=0.005,mat_dim=128,hidden_dims=[32, 64, 128, 256, 512])
+# load_mat = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data/validationmats2.pt")[24]
+# model.load_state_dict(torch.load("model.pt", weights_only=True, map_location=torch.device('cpu')))
+# model.eval()
+# show_density_randn(load_mat,model,"ExampleED_2nd.png")
+
+#CHECK DIPOLE PREDICTION#
+# dipole_model = DipoleNN(in_channels=64*2,hidden_dims=[128,64,32,16])
+# dipole_model.eval()
+# dipole_model.load_state_dict(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/dipole/SecondModel/dipole_model.pt", weights_only=True, map_location=torch.device('cpu')))
+# check_dipole(load_mat.unsqueeze(0).unsqueeze(0),dipole_model,model)
+
+
+#DIPOLE CALCULATIONS#
+# string_front = "dsgdb9nsd_"
+# ITALIAN_PATH = "/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/qm9_molnet/italian_dipoles.pkl"
+# italian_dipoles = []
+# indices = []
+# with open(ITALIAN_PATH, "rb") as file:
+#     f = pickle.load(file)
+#     for i in range(1,30000):
+#         string = string_front + str(i).zfill(6)
+#         if string in f:
+#             italian_dipoles.append(f[string]['h5_italian_dipole_total_norm'])
+#             indices.append(i-1)
+# #print(len(italian_array)) 12672
+# my_dipoles = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/My_dipoles/dipole_moments.pt")
+# qm9_dipoles = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/scripts/dipole/dipole_moments.pt")
+
+# my_dipoles = [x for i, x in enumerate(my_dipoles) if i in indices]
+# qm9_dipoles = [x for i, x in enumerate(qm9_dipoles) if i in indices]
+# print(stats.pearsonr(my_dipoles,qm9_dipoles))
+# print(stats.pearsonr(my_dipoles,italian_dipoles))
+# print(stats.pearsonr(qm9_dipoles,italian_dipoles))
+
+# #compare_dipoles(dipole_list_one,dipole_list_two)
+# compare_three_dipoles(my_dipoles,qm9_dipoles,italian_dipoles)
+
+
+#CHECK DIPOLE MODEL#
+# input_mat_list = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data/validationmats0.pt")
+# input_mat_inds = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_inds/validationmatinds0.pt")
+# input_mat_inds = input_mat_inds[:50]
+# input_mat_list = input_mat_list[:50]
+# dipole_calc = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/scripts/dipole/dipole_moments.pt")
+# dipole_calc = [x for i, x in enumerate(dipole_calc) if i in input_mat_inds]
+# check_dipole(input_mat_list, dipole_model, model, dipole_calc)
+# calc_dipoles = torch.load("calc_dipoles.pt")
+# true_dipoles = torch.load("true_dipoles.pt")
+# calc_dipoles = np.array([x.squeeze(0).squeeze(0) for x in calc_dipoles])
+# compare_dipoles(calc_dipoles,true_dipoles)
+
+#INFERENCE CHECK##
+# inf_list_list = []
+# inf_list_list.append(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Sqrt/inference.pt"))
+# inf_list_list.append(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Sqrt/Weights.pt"))
+# visualise_inference(inf_list_list)
+
+##COMPARE DENSITIES##
+# dens1_list = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/train_data/trainmats0.pt")
+# dens1_inds = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/train_inds/trainmatsinds0.pt")
+# dens2_list = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/qm9_molnet/density_examples.pt")
+# size = dens1_list[0].shape[0]
+# for i_1, i_2 in enumerate(dens1_inds):
+#     if i_2 >= len(dens2_list):
+#         break
+#     theta, psi, phi = get_rot_align(dens1_list[i_1])
+#     dens1 = rotate_batch(dens1_list[i_1].unsqueeze(0),theta,psi,phi,1,"cpu").squeeze(0).float()
+#     dens2 = f.interpolate(torch.from_numpy(dens2_list[i_2]).unsqueeze(0).unsqueeze(0),(size,size,size)).squeeze(0).squeeze(0).float()
+#     theta, psi, phi = get_rot_align(dens2)
+#     dens2 = rotate_batch(dens2.unsqueeze(0).float(),theta,psi,phi,1,"cpu").squeeze(0).float()
+#     size_1 = torch.sum(dens1).item()
+#     dens1 = dens1/size_1
+#     dens2 = dens2/torch.sum(dens2).item()
+#     score = (torch.sum(torch.abs(torch.subtract(dens1,dens2)))/1)*100
+#     print(score)

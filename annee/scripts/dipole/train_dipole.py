@@ -18,22 +18,6 @@ import yaml
 from torch.optim.lr_scheduler import ExponentialLR
 from torch.nn import functional as f
 from skimage import measure
-def display(input_mat):
-    size = torch.sum(input_mat)
-    ##PLOTTING STARTS HERE##
-    plot_mat = input_mat/size.item()
-    plot_mat = plot_mat.detach().numpy()
-    fig = plt.figure(figsize=(40,40))
-    ax = fig.add_subplot(111,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-9)
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-7)
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 2e-4)
-    ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
-    plt.axis('off')
-    plt.savefig('Example.png')
-
 parser = argparse.ArgumentParser()
 parser.add_argument("--train_path",
                     type=Path,
@@ -42,7 +26,7 @@ parser.add_argument("--train_path",
 parser.add_argument("--checkpoint_path",
                     type=Path,
                     help="Location of checkpoint to load from, if does not exist will create a new file.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/dipole/SecondModel/dipole_model.pt"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/dipole/SecondModel/dipole_model_2.pt"))
 parser.add_argument("--validation_path",
                     type=Path,
                     help="Path to the validation data folder.",
@@ -120,17 +104,26 @@ def train_one_epoch():
         #Load and separate data into dipoles and tensors
         tensors = data[0].to(device)
         indices = data[1]
-        torch.autograd.grad_mode.set_grad_enabled(False)
-        data_dipoles = torch.tensor([x for d,x in enumerate(dipoles) if d in indices]).to(device)
+        # torch.autograd.grad_mode.set_grad_enabled(False)
+        data_dipoles = torch.tensor([x for d,x in enumerate(dipoles) if d in indices],dtype=torch.float32).to(device)
         # Make predictions for this batch
-        tensors = rotate_batch(tensors,random.randint(0,360),random.randint(0,360),random.randint(0,360),tensors.shape[0])
+        # tensors = rotate_batch(tensors,random.randint(0,360),random.randint(0,360),random.randint(0,360),tensors.shape[0])
         #Encode the data, we don't want to learn encoding while training the dipole moment so we detach here#
         mu, logvar, _, _ = VAEModel.encode(tensors)
         dipole_input = torch.cat((mu,logvar),1)
         #Calculate dipole moments from data
-        torch.autograd.grad_mode.set_grad_enabled(True)
+        # torch.autograd.grad_mode.set_grad_enabled(True)
         moment = dipole_model(dipole_input)
-        #Calculate loss
+        #Calculate dipoles ab initio
+        # data_dipoles = []
+        # for index in indices:
+        #     lmdbddata = dataset[index]
+        #     dipole_calc = dipole(lmdbddata.coords.detach().numpy(), lmdbddata.atom_types.detach().numpy(), 
+        #                                 lmdbddata.chg_labels.detach().numpy(), lmdbddata.grid_size[0].detach().numpy(), 
+        #                                 lmdbddata.cell[0].detach().numpy(), lmdbddata.probe_coords.detach().numpy())
+        #     data_dipoles.append(dipole_calc)
+        # data_dipoles = torch.tensor(data_dipoles,dtype=torch.float32).to(device)
+                    # Calculate los
         loss = dipole_model.loss_function(moment,data_dipoles)
         loss.backward()
         wandb.log({"Loss":loss})
@@ -142,7 +135,6 @@ def train_one_epoch():
             last_loss = running_loss / 1000 # loss per batch
             print('  batch {} loss: {}'.format(i + 1, last_loss))
             running_loss = 0.
-            torch.save(dipole_model.state_dict(), check_path)
     scheduler.step()
     return last_loss
 
@@ -185,7 +177,7 @@ if __name__ == "__main__":
     epoch_number = 0
     best_vloss = 1_000_000.
     wandb.login()
-    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="DipoleTraining2:lr="+str(lr))
+    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="DipoleTraining2Long:lr="+str(lr))
 
     for epoch in range(EPOCHS):
         print('EPOCH {}:'.format(epoch_number + 1), flush=True)
@@ -210,14 +202,15 @@ if __name__ == "__main__":
                 vdipole_input = torch.cat((vmu,vlog_var),1)
                 #Calculate dipole moments from data
                 vmoment = dipole_model(vdipole_input)
-
+                if i%50 == 1:
+                    print(vmoment)
                 #Calculate loss
                 vloss = dipole_model.loss_function(vmoment,vdata_dipoles)
             # Compute the loss and its gradients
                 running_vloss += vloss
 
         avg_vloss = running_vloss / (i + 1)
-        wandb.log({"AVG Loss":avg_loss,"AVG Validation Loss":avg_vloss})
+        wandb.log({"AVG Loss":avg_loss,"Validation Loss":avg_vloss})
 
         # Log the running loss averaged per batch
         # for both training and validation
@@ -227,6 +220,7 @@ if __name__ == "__main__":
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
             torch.save(dipole_model.state_dict(), check_path)
+            torch.save(VAEModel.state_dict(), model_path)
             print(epoch_number, flush=True)
             print("SAVED", flush=True)
         epoch_number += 1

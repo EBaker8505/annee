@@ -16,28 +16,7 @@ import random
 import yaml
 from torch.optim.lr_scheduler import ExponentialLR
 from torch.nn import functional as f
-parser = argparse.ArgumentParser()
-parser.add_argument("--train_path",
-                    type=Path,
-                    help="Path to the train data folder.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/train_data"))
-parser.add_argument("--checkpoint_path",
-                    type=Path,
-                    help="Location of checkpoint to load from, if does not exist will create a new file.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/model.pt"))
-parser.add_argument("--validation_path",
-                    type=Path,
-                    help="Path to the validation data folder.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data"))
-parser.add_argument("--config",
-                    type=Path,
-                    help="Location of config.yaml file containing hyperparameters.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/config.yaml"))
-args: argparse.Namespace = parser.parse_args()
-train_path = args.train_path
-check_path = args.checkpoint_path
-val_path = args.validation_path
-config_path = args.config
+
 
 def CreateDataLoader(dataset,batch_size):
     loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=1)
@@ -54,9 +33,12 @@ def rotate_input(tensor):
     tensor = torch.tensor(input_mat)
     return tensor
 
-def get_rot_mat(theta,phi,psi,batch_size):
-    tens1 = torch.tensor(1)
-    tens0 = torch.tensor(0)
+def get_rot_mat(theta,phi,psi,batch_size,device):
+    tens1 = torch.tensor(1).to(device)
+    tens0 = torch.tensor(0).to(device)
+    theta = theta.to(device)
+    psi = psi.to(device)
+    phi = phi.to(device)
     RX = torch.stack([
                     torch.stack([tens1, tens0, tens0]),
                     torch.stack([tens0, torch.cos(theta), -torch.sin(theta)]),
@@ -75,10 +57,10 @@ def get_rot_mat(theta,phi,psi,batch_size):
     rot_mat = torch.mm(rot_mat,RZ)
     return f.pad(rot_mat,(0,1,0,0)).unsqueeze(0).repeat(batch_size,1,1)
 
-def rotate_batch(batch,theta,phi,psi,batch_size):
-    rot_mat = get_rot_mat(torch.tensor(theta),torch.tensor(phi),torch.tensor(psi),batch_size)
+def rotate_batch(batch,theta,phi,psi,batch_size,device):
+    rot_mat = get_rot_mat(theta,phi,psi,batch_size,device)
     norm_grid = f.affine_grid(rot_mat,batch.unsqueeze(1).size(),align_corners=False)
-    rotated_mat = f.grid_sample(batch.unsqueeze(1),norm_grid,mode='bilinear',align_corners=False)
+    rotated_mat = f.grid_sample(batch.unsqueeze(1).float(),norm_grid.float(),mode='bilinear',align_corners=False)
     return rotated_mat.squeeze(1)
 
 def train_one_epoch():
@@ -91,8 +73,9 @@ def train_one_epoch():
             # Zero your gradients for every batch!
         optimizer.zero_grad()
             # Make predictions for this batch
+        #GET PRINCIPLE AXIS FROM LOADED FILE#
         data = data.to(device)
-        data = rotate_batch(data,random.randint(0,360),random.randint(0,360),random.randint(0,360),data.shape[0])
+        # data = rotate_batch(data,torch.tensor(random.random()/2-1),torch.tensor(random.random()/2-1),torch.tensor(random.random()/2-1),data.shape[0],device)
         output, input, mu, log_var = model(data)
         # Compute the loss and its gradients
         loss_out = model.loss_function(output, input, mu, log_var)
@@ -107,11 +90,37 @@ def train_one_epoch():
             last_loss = running_loss / 1000 # loss per batch
             print('  batch {} loss: {}'.format(i + 1, last_loss))
             running_loss = 0.
-            torch.save(model.state_dict(), check_path)
     scheduler.step()
     return last_loss
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--train_path",
+                        type=Path,
+                        help="Path to the train data folder.",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/train_data"))
+    parser.add_argument("--checkpoint_path",
+                        type=Path,
+                        help="Location of checkpoint to load from, if does not exist will create a new file.",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/model.pt"))
+    parser.add_argument("--validation_path",
+                        type=Path,
+                        help="Path to the validation data folder.",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data"))
+    parser.add_argument("--config",
+                        type=Path,
+                        help="Location of config.yaml file containing hyperparameters.",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/config.yaml"))
+    parser.add_argument("--name",
+                        type=str,
+                        help="Name of WANDB run",
+                        default="DEFAUL-NAME")
+    args: argparse.Namespace = parser.parse_args()
+    train_path = args.train_path
+    check_path = args.checkpoint_path
+    val_path = args.validation_path
+    config_path = args.config
+    name = args.name
     #LOAD HYPERPARAMS#
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     config = yaml.safe_load(open(config_path))
@@ -123,6 +132,8 @@ if __name__ == "__main__":
     mat_dim = config['model']['mat_dim']
     batch_size = config['model']['batch_size']
     kld_weight = config['model']['kld_weight']
+    loss_type = config['train']['loss_type']
+    diff_weight = config['train']['diff_weight']
     print("Train params: ", config['train'])
     print("Model params", config['model'])
     #LOAD DATASETS#
@@ -130,9 +141,8 @@ if __name__ == "__main__":
     validation_data = EDDataset(val_path)
     training_loader = CreateDataLoader(training_data,batch_size)
     validation_loader = CreateDataLoader(validation_data,batch_size)
-    
     #LOAD MODEL#
-    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,kld_weight=kld_weight,hidden_dims=h_dims).to(device)
+    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,kld_weight=kld_weight,hidden_dims=h_dims,loss_type=loss_type,diff_weight=diff_weight).to(device)
     if check_path.exists():
         model.load_state_dict(torch.load(check_path, weights_only=True))
         print("Loaded model from checkpoint")
@@ -145,7 +155,7 @@ if __name__ == "__main__":
     best_vloss = 1_000_000.
 
     wandb.login()
-    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name="Training1")
+    wandb.init(project="First Training Attempt", config={"learning_rate":lr,"epochs":EPOCHS}, name=name)
 
     for epoch in range(EPOCHS):
         print('EPOCH {}:'.format(epoch_number + 1), flush=True)
@@ -160,14 +170,13 @@ if __name__ == "__main__":
         model.eval()
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad():
-            for data_path in val_path.iterdir():
-                for i, vdata in enumerate(validation_loader):
-                    vdata = vdata.to(device)
-                    voutput, vinput, vmu, vlog_var = model(vdata)
+            for i, vdata in enumerate(validation_loader):
+                vdata = vdata.to(device)
+                voutput, vinput, vmu, vlog_var = model(vdata)
 
-                # Compute the loss and its gradients
-                    vloss = model.loss_function(voutput, vinput, vmu, vlog_var)['loss']
-                    running_vloss += vloss
+            # Compute the loss and its gradients
+                vloss = model.loss_function(voutput, vinput, vmu, vlog_var)['loss']
+                running_vloss += vloss
 
         avg_vloss = running_vloss / (i + 1)
         wandb.log({"AVG Loss":avg_loss,"AVG Validation Loss":avg_vloss})

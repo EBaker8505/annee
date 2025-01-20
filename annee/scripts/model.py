@@ -11,13 +11,17 @@ class VanillaVAE(nn.Module):
                  latent_dim: int,
                  mat_dim: int,
                  kld_weight: float,
+                 loss_type: str = "Normal",
                  hidden_dims: list = None,
+                 diff_weight: float = 0.,
                  **kwargs) -> None:
         super(VanillaVAE, self).__init__()
         self.anneal = 0
         self.latent_dim = latent_dim
         self.mat_dim = mat_dim
         self.kld_weight = kld_weight
+        self.loss_type = loss_type
+        self.diff_weight = diff_weight
         modules = []
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 128!! ##
         modules.append(nn.Sequential(
@@ -164,6 +168,26 @@ class VanillaVAE(nn.Module):
         z = self.reparameterize(mu, log_var)
         return  [self.decode(z, ind1, ind2), input, mu, log_var]
 
+    def create_diff_matrix(self, input: torch.Tensor) -> list[torch.Tensor]:
+        z_diff = torch.zeros(input.shape)
+        y_diff = torch.zeros(input.shape)
+        x_diff = torch.zeros(input.shape)
+        size = input[0][0].shape[0]-1
+        for n, tensor in enumerate(input):
+            tensor = tensor.squeeze(0)
+            for i, a in enumerate(tensor):
+                if i ==size:
+                    continue
+                for j, b in enumerate(a):
+                    if j == size:
+                        continue
+                    for k, c in enumerate(b):
+                        if k == size:
+                            continue
+                        z_diff[n][0][i][j][k] = tensor[i+1][j][k]-c
+                        y_diff[n][0][i][j][k] = tensor[i][j+1][k]-c
+                        x_diff[n][0][i][j][k] = tensor[i][j][k+1]-c
+        return [z_diff,y_diff,x_diff]
     def loss_function(self,
                       *args,
                       **kwargs) -> dict:
@@ -179,12 +203,31 @@ class VanillaVAE(nn.Module):
         mu = args[2]
         log_var = args[3]
 
+        #TRYING TO FINE TUNE THE OUTSIDE AREA OF THE RECONSTRUCTION#
+        if self.loss_type == "Exponential":
+            recons = torch.exp(torch.neg(torch.abs(recons))*1e4)
+            input = torch.exp(torch.neg(torch.abs(input))*1e4)
+        if self.loss_type == "Square Root":
+            recons = torch.pow(torch.abs(recons),0.5)
+            input = torch.pow(torch.abs(input),0.5)
         recons_loss =F.mse_loss(recons, input)
 
+        #TRYING TO SMOOTH THE RECONSTRUCTED SURFACE BY LEARNING THE DERIVATIVE#
+        if self.diff_weight > 0:
+            diff_loss = 0
+            diff_input = torch.diff(input,n=1,dim=2)
+            diff_input = torch.diff(diff_input,n=1,dim=3)
+            diff_input = torch.diff(diff_input,n=1,dim=4)
 
+            diff_recons = torch.diff(recons,n=1,dim=2)
+            diff_recons= torch.diff(diff_recons,n=1,dim=3)
+            diff_recons = torch.diff(diff_recons,n=1,dim=4)
+            diff_loss = F.mse_loss(diff_recons,diff_input)
+        else:
+            diff_loss = 0
         kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
 
-        loss = recons_loss + self.kld_weight * kld_loss
+        loss = recons_loss + self.kld_weight * kld_loss + self.diff_weight * diff_loss
         return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach()}
 
     def sample(self,

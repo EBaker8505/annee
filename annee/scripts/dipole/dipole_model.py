@@ -14,29 +14,31 @@ class DipoleNN(nn.Module):
         self.in_channels = in_channels
         # BUILDING FORWARD PASS #
         layers = []
-        layers.append(nn.Sequential(nn.Linear(self.in_channels,hidden_dims[0]),
-            nn.BatchNorm1d(hidden_dims[0]),
-            nn.Softplus()))
-        for i in range(len(hidden_dims)-1):
-            layers.append(nn.Sequential(nn.Linear(hidden_dims[i],hidden_dims[i+1]),
-                nn.BatchNorm1d(hidden_dims[i+1]),
-                nn.Softplus()))
-        layers.append(nn.Linear(hidden_dims[-1],1))
+        if len(hidden_dims) != 0:
+            layers.append(nn.Sequential(nn.Linear(self.in_channels,hidden_dims[0]),
+                # nn.BatchNorm1d(hidden_dims[0]),
+                nn.ReLU()))
+            for i in range(len(hidden_dims)-1):
+                layers.append(nn.Sequential(nn.Linear(hidden_dims[i],hidden_dims[i+1]),
+                    # nn.BatchNorm1d(hidden_dims[i+1]),
+                    nn.ReLU()))
+            layers.append(nn.Linear(hidden_dims[-1],1))
+        else:
+            layers.append(nn.Linear(self.in_channels,1))
         self.forward_network = nn.Sequential(*layers)
+        print(self.forward_network)
 
-    def forward(self, input: torch.Tensor, **kwargs) -> list[torch.Tensor]:
+    def forward(self, input: torch.Tensor, **kwargs):
         output = self.forward_network(input)
         return output
 
     def loss_function(self,
                       *args,
                       **kwargs) -> dict:
-        output = args[0].squeeze(1)
+        moments = args[0].squeeze(1)
         dipoles = args[1]
-        print(output)
-        print(dipoles)
         loss_function = torch.nn.MSELoss()
-        loss = loss_function(output, dipoles)
+        loss = loss_function(moments, dipoles)
         return loss
 
 class VanillaVAE(nn.Module):
