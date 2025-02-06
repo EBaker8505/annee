@@ -22,6 +22,7 @@ class VanillaVAE(nn.Module):
         self.kld_weight = kld_weight
         self.loss_type = loss_type
         self.diff_weight = diff_weight
+        self.hidden_dims = hidden_dims
         modules = []
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 128!! ##
         modules.append(nn.Sequential(
@@ -126,7 +127,6 @@ class VanillaVAE(nn.Module):
         encode4, ind2 = self.pool2(encode3)
         result = self.enc3(encode4)
         result = torch.flatten(result, start_dim=1)
-
         # Split the result into mu and var components
         # of the latent Gaussian distribution
         mu = self.fc_mu(result)
@@ -142,7 +142,7 @@ class VanillaVAE(nn.Module):
         :return: (Tensor) [B x C x H x W]
         """
         result = self.decoder_input(z)
-        result = result.view(-1, 512, 5, 5, 5)
+        result = result.view(-1, self.hidden_dims[0], 5, 5, 5)
         decode1 = self.dec1(result)
         decode2 = self.unpool1(decode1, ind2)
         decode3 = self.dec2(decode2)
@@ -202,6 +202,10 @@ class VanillaVAE(nn.Module):
         input = args[1]
         mu = args[2]
         log_var = args[3]
+
+        #NORMALISING INPUT AND RECONSTRUCTION TO EASE LAERNING - removed as believed to be detrimental#
+        # recons = recons/(torch.sum(recons).item())
+        # input = input/(torch.sum(input).item())
 
         #TRYING TO FINE TUNE THE OUTSIDE AREA OF THE RECONSTRUCTION#
         if self.loss_type == "Exponential":

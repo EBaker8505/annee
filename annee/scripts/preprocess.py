@@ -5,6 +5,9 @@ from scdp.data.dataset import LmdbDataset
 import json
 import math
 from torch.nn import functional as f
+
+
+
 parser = argparse.ArgumentParser()
 
 parser.add_argument("--data_path",
@@ -18,7 +21,7 @@ parser.add_argument("--splits_path",
 parser.add_argument("--out_path",
                     type=Path,
                     help="Location of where to store large data files.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64"))
 args: argparse.Namespace = parser.parse_args()
 data_path = args.data_path
 splits_path = args.splits_path
@@ -42,21 +45,19 @@ validation_indices = []
 def make3DTensor(chg_data,grid_size):
     tensor = chg_data.view(grid_size[0],grid_size[1],grid_size[2])
     pad_dims = [0,0,0,0,0,0]
-    dims = tensor.size()
-    error = False
+    dims = torch.tensor(tensor.size())
+    max_dim = torch.max(dims).item()
+    tensor = torch.abs(tensor)
+    value = torch.min(tensor)/2
     for i, dim in enumerate(dims):
-        if dim >= 128:
-            error = True
-        else:
-            pad_dims[2*i] = math.ceil((128-dim)/2)
-            pad_dims[2*i+1] = math.floor((128-dim)/2)
+        if dim < max_dim:
+            pad_dims[2*i] = math.ceil((max_dim-dim)/2)
+            pad_dims[2*i+1] = math.floor((max_dim-dim)/2)
             pad_dims.reverse()
-    if not error:
-        ret_tensor = f.pad(tensor, tuple(pad_dims))
-    else:
-        tensor.unsqueeze_(0)
-        tensor.unsqueeze_(0)
-        ret_tensor = f.interpolate(tensor, (128,128,128))[0][0]
+    ret_tensor = f.pad(tensor, tuple(pad_dims), mode='constant', value=value.item())
+    tensor.unsqueeze_(0)
+    tensor.unsqueeze_(0)
+    ret_tensor = f.interpolate(tensor, (64,64,64), mode="trilinear")[0][0]
     return ret_tensor
 def CalculateOnLmdb(lmdb_dir,index):
     return index

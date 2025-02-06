@@ -60,7 +60,7 @@ def get_rot_mat(theta,phi,psi,batch_size,device):
 def rotate_batch(batch,theta,phi,psi,batch_size,device):
     rot_mat = get_rot_mat(theta,phi,psi,batch_size,device)
     norm_grid = f.affine_grid(rot_mat,batch.unsqueeze(1).size(),align_corners=False)
-    rotated_mat = f.grid_sample(batch.unsqueeze(1).float(),norm_grid.float(),mode='bilinear',align_corners=False)
+    rotated_mat = f.grid_sample(batch.unsqueeze(1).float(),norm_grid.float(),mode='bilinear',align_corners=False,padding_mode="border")
     return rotated_mat.squeeze(1)
 
 def train_one_epoch():
