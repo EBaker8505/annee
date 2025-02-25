@@ -28,7 +28,6 @@ class EDDataset(IterableDataset):
                     file = torch.load(data_path)
                     for t, tensor in enumerate(file):
                         yield tensor
-                        break
                     del file
         else:
             worker_id = worker_info.id
@@ -41,9 +40,6 @@ class EDDataset(IterableDataset):
                     file = torch.load(data_path)
                     for t, tensor in enumerate(file):
                         yield tensor
-                        break
                     del file
-                else:
-                    continue
 
 

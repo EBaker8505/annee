@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 import matplotlib
 from matplotlib import pyplot as plt
-from model import VanillaVAE
+from model_64 import LogVAE
 import scipy
 from scipy.ndimage import rotate
 import random
@@ -98,19 +98,19 @@ if __name__ == "__main__":
     parser.add_argument("--train_path",
                         type=Path,
                         help="Path to the train data folder.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/train_data"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/train_data"))
     parser.add_argument("--checkpoint_path",
                         type=Path,
                         help="Location of checkpoint to load from, if does not exist will create a new file.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/model.pt"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/64ModelReg/model.pt"))
     parser.add_argument("--validation_path",
                         type=Path,
                         help="Path to the validation data folder.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/val_data"))
     parser.add_argument("--config",
                         type=Path,
                         help="Location of config.yaml file containing hyperparameters.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Fourth/config.yaml"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/64ModelReg/config.yaml"))
     parser.add_argument("--name",
                         type=str,
                         help="Name of WANDB run",
@@ -142,7 +142,7 @@ if __name__ == "__main__":
     training_loader = CreateDataLoader(training_data,batch_size)
     validation_loader = CreateDataLoader(validation_data,batch_size)
     #LOAD MODEL#
-    model = VanillaVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,kld_weight=kld_weight,hidden_dims=h_dims,loss_type=loss_type,diff_weight=diff_weight).to(device)
+    model = LogVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,kld_weight=kld_weight,hidden_dims=h_dims,loss_type=loss_type,diff_weight=diff_weight).to(device)
     if check_path.exists():
         model.load_state_dict(torch.load(check_path, weights_only=True))
         print("Loaded model from checkpoint")

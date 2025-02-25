@@ -14,7 +14,6 @@ class LogVAE(nn.Module):
                  loss_type: str = "Normal",
                  hidden_dims: list = None,
                  diff_weight: float = 0.,
-                 input_shift: float = 0.,
                  **kwargs) -> None:
         super(LogVAE, self).__init__()
         self.anneal = 0
@@ -24,7 +23,6 @@ class LogVAE(nn.Module):
         self.loss_type = loss_type
         self.diff_weight = diff_weight
         self.hidden_dims = hidden_dims
-        self.shift = input_shift
         modules = []
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 64!! ##
         modules.append(nn.Sequential(
@@ -94,8 +92,7 @@ class LogVAE(nn.Module):
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[4],out_channels=1,kernel_size = 3, stride=1),
             nn.BatchNorm3d(1),
-            nn.LeakyReLU(),
-            nn.Tanh()))
+            nn.LeakyReLU()))
         #^ OUTPUT Bx1x6x64x64
         self.dec2 = nn.Sequential(*modules)
     def encode(self, input: torch.Tensor) -> list[torch.Tensor]:
@@ -130,6 +127,19 @@ class LogVAE(nn.Module):
         result = self.dec2(decode2)
         return result
 
+    def avg_pool(self,input_mat,kernel_size):
+        """
+        input_mat : matrix to transform
+        kernel_size : size of one side of cubic "box" within which the averages are calculated (must be odd number)
+        This function is to ensure a smooth density is outputted to aid with learning, we have found without it
+        an oscillatory function is produced that slightly hinders visualisation and learning.
+        """
+        pool_layer = nn.AvgPool3d(kernel_size,1,0)
+        pad_amount = int((kernel_size-1)/2)
+        mat_trans = F.pad(input_mat,(pad_amount,pad_amount,pad_amount,pad_amount,pad_amount,pad_amount),mode="replicate")
+        mat_trans=pool_layer(mat_trans)
+        return mat_trans
+
     def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
         """
         Reparameterization trick to sample from N(mu, var) from
@@ -143,10 +153,12 @@ class LogVAE(nn.Module):
         return eps * std + mu
 
     def forward(self, input: torch.Tensor, **kwargs) -> list[torch.Tensor]:
-        input = input.unsqueeze(1)
-        mu, log_var, ind1 = self.encode(input)
-        z = self.reparameterize(mu, log_var)
-        return  [self.decode(z, ind1), input, mu, log_var]
+        input = input.unsqueeze(1) #Match 5D input requirements for 3 spacial dimensions
+        mu, log_var, ind1 = self.encode(input) #Encode data into mu and log_var, ind1 is stored to undo maxpool
+        z = self.reparameterize(mu, log_var) #Reparameterization trick to allow backprop through decoder
+        output = self.decode(z, ind1) #Decode z into densities
+        smooth_output = self.avg_pool(output,7) #Smooth outputted density
+        return  [smooth_output, input, mu, log_var]
 
     def create_diff_matrix(self, input: torch.Tensor) -> list[torch.Tensor]:
         z_diff = torch.zeros(input.shape)
@@ -186,8 +198,7 @@ class LogVAE(nn.Module):
 
         #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
         #magnitude#
-        log_input = torch.log10(input) + self.shift
-        recons_loss =F.mse_loss(recons, log_input)
+        recons_loss =F.mse_loss(recons, input)
 
         #TRYING TO SMOOTH THE RECONSTRUCTED SURFACE BY LEARNING THE DERIVATIVE#
         if self.diff_weight > 0:
@@ -230,15 +241,13 @@ class LogVAE(nn.Module):
         Reconstructs Density as usual, however also takes correct shift
         and exponent to yield a Physically meaningful representation
         """
-        output = output-self.shift
+        output = output
         exp_output = torch.pow(10,output)
         return exp_output
     
     def find_reconstruction_accuracy(self, input : torch.Tensor, output : torch.Tensor) -> float:
         reconstruction = self.reconstruct_density(output)
-        input = input-self.shift
-        exp_input = torch.pow(10,input)
         divisor = torch.sum(input)
-        error = torch.sum(torch.abs(torch.subtract(exp_input,reconstruction)))/divisor.item()
+        error = torch.sum(torch.abs(torch.subtract(input,reconstruction)))/divisor.item()
         accuracy = 100-error
         return accuracy

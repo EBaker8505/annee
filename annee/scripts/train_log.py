@@ -74,6 +74,10 @@ def train_one_epoch():
             # Make predictions for this batch
         data = data.to(device)
         # data = rotate_batch(data,torch.tensor(random.random()/2-1),torch.tensor(random.random()/2-1),torch.tensor(random.random()/2-1),data.shape[0],device)
+        #Modifying the data to assist with learning#
+        data = torch.log10(data)+input_shift
+        if divide:
+            data = data/(torch.max(torch.abs(data)))
         output, input, mu, log_var = model(data)
         # Compute the loss and its gradients
         loss_out = model.loss_function(output, input, mu, log_var)
@@ -100,7 +104,7 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint_path",
                         type=Path,
                         help="Location of checkpoint to load from, if does not exist will create a new file.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Log_Model/model.pt"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Log_Model_Norm/model.pt"))
     parser.add_argument("--validation_path",
                         type=Path,
                         help="Path to the validation data folder.",
@@ -108,7 +112,7 @@ if __name__ == "__main__":
     parser.add_argument("--config",
                         type=Path,
                         help="Location of config.yaml file containing hyperparameters.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Log_Model/config.yaml"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Log_Model_Norm/config.yaml"))
     parser.add_argument("--name",
                         type=str,
                         help="Name of WANDB run",
@@ -134,6 +138,7 @@ if __name__ == "__main__":
     loss_type = config['train']['loss_type']
     diff_weight = config['train']['diff_weight']
     kld_anneal = config['model']['kld_anneal']
+    divide = config['model']['divide']
     print("Train params: ", config['train'])
     print("Model params", config['model'])
     #LOAD DATASETS#
@@ -142,7 +147,7 @@ if __name__ == "__main__":
     training_loader = CreateDataLoader(training_data,batch_size)
     validation_loader = CreateDataLoader(validation_data,batch_size)
     #LOAD MODEL#
-    model = LogVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,kld_weight=kld_weight,hidden_dims=h_dims,loss_type=loss_type,diff_weight=diff_weight,input_shift=input_shift).to(device)
+    model = LogVAE(in_channels=1,latent_dim=latent_dim,mat_dim=mat_dim,kld_weight=kld_weight,hidden_dims=h_dims,loss_type=loss_type,diff_weight=diff_weight).to(device)
     if check_path.exists():
         model.load_state_dict(torch.load(check_path, weights_only=True))
         print("Loaded model from checkpoint")
@@ -172,6 +177,9 @@ if __name__ == "__main__":
         with torch.no_grad():
             for i, vdata in enumerate(validation_loader):
                 vdata = vdata.to(device)
+                vdata = torch.log10(vdata)+input_shift
+                if divide:
+                    vdata = vdata/(torch.max(torch.abs(vdata)))
                 voutput, vinput, vmu, vlog_var = model(vdata)
 
             # Compute the loss and its gradients
@@ -181,7 +189,7 @@ if __name__ == "__main__":
                     rinput = vinput[0]
                     routput = voutput[0]
                     accuracy = model.find_reconstruction_accuracy(rinput,routput)
-                    wandb.log({"Reconstruction Accuracy":accuracy})
+                    #wandb.log({"Reconstruction Accuracy":accuracy})
         avg_vloss = running_vloss / (i + 1)
         # Log the running loss averaged per batch
         # for both training and validation

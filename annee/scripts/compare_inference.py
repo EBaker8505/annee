@@ -2,18 +2,18 @@ import torch
 import numpy as np
 from matplotlib import pyplot as plt
 
-inf4 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/2048/InferenceData/inference_2nd.pt")
-inf3 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/1024/inference_2nd.pt")
-inf2 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/512/inference.pt")
-inf5 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/3600/inference.pt")
-inf1 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Sqrt/inference.pt")
+# inf4 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/2048/InferenceData/inference_2nd.pt")
+inf3 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Log_Model_Div/inference.pt")
+inf2 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Log_Model/inference.pt")
+# inf5 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/3600/inference.pt")
+inf1 = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Log_Model_Norm/inference.pt")
 
-inf_list = [inf1,inf2,inf3,inf4,inf5]
+inf_list = [inf1,inf2,inf3]
 lens = [len(i) for i in inf_list]
 length = np.min(lens)
-bins = 5
+bins = 20
 mean_colours = ["b","y","g","r","purple"]
-labels = ["256","512","1024","2048","3600"]
+labels = ["Divide by 22","Regular", "Divide by max in batch"]
 height = 4000
 
 inf_list = [[100-inf[i] for i in range(length)] for inf in inf_list]
@@ -37,6 +37,6 @@ def plot_inf(inf_list,name,title):
     plt.savefig(name)
 
 name = "InferenceCompFull"
-title = "Comparison of Latent Space Sizes"
+title = "Comparison of Log Methods"
 
 plot_inf(inf_list,name,title)
