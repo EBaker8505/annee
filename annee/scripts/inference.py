@@ -1,43 +1,49 @@
 import torch
 import argparse
 from pathlib import Path
-from dipole.dipole_model_log import LogVAE
+from model import LogVAE
 from dipole.dipole_model_log import DipoleNN
 from dataset import EDDataset
 from dipole.dipole_dataset import DipoleDataset
 from torch.utils.data import DataLoader
 from train import get_rot_mat
 from train import rotate_batch
+from torch import nn
 import random
 
 def check_VAE():
-    dataset = EDDataset(data_path)
-    dataloader = DataLoader(dataset,num_workers=1,batch_size=1)
-    benchlist = []
-    charges = []
-    for i, data in enumerate(dataloader):
-        data = data.to(device)
-        data = torch.log10(data)
-        data = data + 13
-        data = data/(torch.max(data))
-        charges.append(torch.sum(data).item())
-        # data = rotate_batch(data,torch.tensor(random.randint(0,360)),torch.tensor(random.randint(0,360))
-        #                     ,torch.tensor(random.randint(0,360)),data.shape[0],device)
-        output, input, mu, log_var = [x.detach() for x in model(data)]
-        loss = model.loss_function(output,input,mu,log_var)['Reconstruction_Loss']
-        norm_output = torch.div(output,torch.sum(output))
-        norm_input = torch.div(input,torch.sum(input))
-        score = torch.sum(torch.abs(torch.subtract(norm_output,norm_input)))*100
-        benchlist.append(score.item())
-        if i%1000 == 0:
-            print(i, "/", 20000)
-            print(benchlist[-1])
-            torch.save(benchlist,out_path)
-        del data
-        del norm_output
-        del norm_input
-        del score
-
+    with torch.no_grad():
+        dataset = EDDataset(data_path)
+        dataloader = DataLoader(dataset,num_workers=1,batch_size=1)
+        benchlist = []
+        charges = []
+        for i, data in enumerate(dataloader):
+            data = data.float().to(device)
+            based_input = torch.log(data)
+            data = (based_input/torch.log(torch.tensor([2.71828]).to(device)))
+            data = data+13
+            max = torch.max(torch.abs(data))
+            data = data/max
+            charges.append(torch.sum(data).item())
+            # data = rotate_batch(data,torch.tensor(random.randint(0,360)),torch.tensor(random.randint(0,360))
+            #                     ,torch.tensor(random.randint(0,360)),data.shape[0],device)
+            output, input, mu, log_var = [x.detach() for x in model(data)]
+            output = output*max
+            output = output-13
+            output = output*torch.log(torch.tensor([2.71828]).to(device))
+            # loss = model.loss_function(output,input,mu,log_var)['Reconstruction_Loss']
+            norm_output = torch.div(output,torch.sum(torch.abs(output))).squeeze(1)
+            norm_input = torch.div(based_input,torch.sum(torch.abs(based_input))).squeeze(1)
+            score = torch.sum(torch.abs(torch.subtract(norm_output,norm_input)))*100
+            benchlist.append(score)
+            if i%1000 == 0:
+                print(i, "/", 20000)
+                print(benchlist[-1])
+            del data
+            del norm_output
+            del norm_input
+            del score
+    torch.save(benchlist,out_path)
 def check_dipole_model():
     dataset = DipoleDataset(data_path,dipoles_path)
     dataloader = DataLoader(dataset,num_workers=1,batch_size=64)
@@ -67,11 +73,11 @@ if __name__ == "__main__":
     parser.add_argument("--data_path",
                         type=Path,
                         help="Path to input data (val/test).",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/val_data"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/test_data"))
     parser.add_argument("--out_path",
                         type=Path,
                         help="Path to store the output loss",
-                        default=Path("dipoles-witheval.pt"))
+                        default=Path("inference_testset.pt"))
     parser.add_argument("--model_path",
                         type=Path,
                         help="Path to the VAE",
@@ -92,9 +98,9 @@ if __name__ == "__main__":
     dipole_model_path = args.dipole_model_path
     dipoles_path = args.dipoles_path
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    model = LogVAE(in_channels=1,latent_dim=1024,kld_weight=0.005,mat_dim=128,hidden_dims=[16,32,64,128,256]).to(device)
+    model = LogVAE(in_channels=1,latent_dim=4,kld_weight=0.005,mat_dim=128,hidden_dims=[128,256,512,1024,2048],activation_function=nn.LeakyReLU(),pool_kernel_dims=[7]).to(device)
     model.load_state_dict(torch.load(model_path,weights_only=True,map_location=device))
     model.eval()
-    check_dipole_model()
+    check_VAE()
 
     

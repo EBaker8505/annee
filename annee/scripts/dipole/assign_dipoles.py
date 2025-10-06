@@ -1,11 +1,11 @@
 import torch
 from pathlib import Path
-dipole_list = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/scripts/dipole/dipole_moments.pt")
+dipole_list = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/matrix_sizes.pt")
 
-out_path = Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/val_dipoles")
-load_path = Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/val_inds")
+out_path = Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/train_matsizes")
+load_path = Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/train_inds")
 
-pre_string = "valdipoles"
+pre_string = "trainsizes"
 
 for path in load_path.iterdir():
     suffix = path.name.split("inds")[1]

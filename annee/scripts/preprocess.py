@@ -21,7 +21,7 @@ parser.add_argument("--splits_path",
 parser.add_argument("--out_path",
                     type=Path,
                     help="Location of where to store large data files.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/matrix_sizes.pt"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64"))
 args: argparse.Namespace = parser.parse_args()
 data_path = args.data_path
 splits_path = args.splits_path
@@ -71,18 +71,18 @@ if __name__ == "__main__":
             dataset = LmdbDataset(lmdb_dir)   
             for data in dataset:
                 size_list.append(data.grid_size[0])
-                # write_mat = make3DTensor(data.chg_labels, data.grid_size[0])
-                # if index in test_splits:
-                #     test_list.append(write_mat)
-                #     test_indices.append(index)
-                #     if len(test_list) > 6000:
-                #         add_string = "testmats"+str(test_no)+".pt"
-                #         torch.save(test_list,out_path / add_string)
-                #         add_string = "testmatsinds"+str(test_no)+".pt"
-                #         torch.save(test_indices,out_path / add_string)
-                #         test_list = []
-                #         test_indices = []
-                #         test_no += 1
+                write_mat = make3DTensor(data.chg_labels, data.grid_size[0])
+                if index in test_splits:
+                    test_list.append(write_mat)
+                    test_indices.append(index)
+                    if len(test_list) > 6000:
+                        add_string = "testmats"+str(test_no)+".pt"
+                        torch.save(test_list,out_path / add_string)
+                        add_string = "testmatsinds"+str(test_no)+".pt"
+                        torch.save(test_indices,out_path / add_string)
+                        test_list = []
+                        test_indices = []
+                        test_no += 1
                 # if index in train_splits:
                 #     train_list.append(write_mat)
                 #     train_indices.append(index)
@@ -105,10 +105,10 @@ if __name__ == "__main__":
                 #         validation_list = []
                 #         validation_indices = []
                 #         validation_no += 1
-                # index += 1
-    torch.save(size_list, out_path)
-    # torch.save(test_list,out_path / "testmatsfinal.pt")
-    # torch.save(test_indices,out_path / "testindsfinal.pt")
+                index += 1
+    # torch.save(size_list, out_path)
+    torch.save(test_list,out_path / "testmatsfinal.pt")
+    torch.save(test_indices,out_path / "testindsfinal.pt")
     # torch.save(train_list,out_path / "trainmatsfinal.pt")
     # torch.save(train_indices,out_path / "trainmatindsfinal.pt")
     # torch.save(validation_list,out_path / "validationmatsfinal.pt")

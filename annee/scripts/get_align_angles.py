@@ -5,9 +5,9 @@ import numpy
 from train_log import rotate_batch
 array = []
 
-mat_path = Path("/rds/project/rds-rkVIP0ZCj0k/ellis/Matrices_64/train_data")
-ind_path = Path("/rds/project/rds-rkVIP0ZCj0k/ellis/Matrices_64/train_inds")
-princ_axes = torch.load("/rds/project/rds-rkVIP0ZCj0k/ellis/Matrices/princ_axes.pt")
+mat_path = Path("/rds/project/rds-rkVIP0ZCj0k/ellis/Matrices_64/test_data")
+ind_path = Path("/rds/project/rds-rkVIP0ZCj0k/ellis/Matrices_64/test_inds")
+princ_axes = torch.load("/rds/project/rds-rkVIP0ZCj0k/ellis/Matrices_64/princ_axes.pt")
 def get_princ_axis(atomic_data):
     coord = numpy.array(atomic_data, float)
     # compute geometric center

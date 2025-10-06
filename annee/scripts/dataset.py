@@ -24,11 +24,11 @@ class EDDataset(IterableDataset):
         worker_info = torch.utils.data.get_worker_info()
         if worker_info == None:
             for data_path in self.data_paths.iterdir():
-                for data_path in self.data_paths.iterdir():
-                    file = torch.load(data_path)
-                    for t, tensor in enumerate(file):
-                        yield tensor
-                    del file
+                file = torch.load(data_path)
+                print(data_path.name)
+                for t, tensor in enumerate(file):
+                    yield tensor
+                del file
         else:
             worker_id = worker_info.id
             num_workers = worker_info.num_workers

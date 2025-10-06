@@ -86,7 +86,7 @@ def dipole(atom_coords, atom_charges, electronic_charges, electronic_grid_size, 
   # string = string_front + str(index).zfill(6)
   # print(f[string]["computed_italian_dipole_total_norm"])
   # index += 1
-  return np.linalg.norm(dipole_total)
+  return np.linalg.norm(el_dipole)
 
 def chunk(list, num_chunks):
     for i in range(0, len(list), num_chunks):
@@ -97,10 +97,11 @@ def main(data_paths, i, out_path):
   string = str(i)+".pt"
   out_path = out_path / string
   for data_path in data_paths:
+    print(data_path.name)
     if data_path.name.split(".")[-1] == "lmdb":
       dataset = LmdbDataset(data_path)
       for data in dataset:
-        dipole_calc = dipole(data.coords.detach().numpy(), data.atom_types.detach().numpy(), data.chg_labels.detach().numpy(), data.grid_size[0].detach().numpy(), data.cell[0].detach().numpy(), data.probe_coords.detach().numpy(),2)
+        dipole_calc = dipole(data.coords.detach().numpy(), data.atom_types.detach().numpy(), data.chg_labels.detach().numpy(), data.grid_size[0].detach().numpy(), data.cell[0].detach().numpy(), data.probe_coords.detach().numpy(),1)
         dipoles.append(dipole_calc)
   torch.save(dipoles,out_path)
 if __name__ == "__main__":

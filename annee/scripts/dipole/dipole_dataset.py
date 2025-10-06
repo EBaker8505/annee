@@ -12,10 +12,10 @@ import json
 
 class DipoleDataset(IterableDataset):
 
-    def __init__(self, data_paths, indices_path):
+    def __init__(self, data_paths, indices_path, mat_size_path):
         self.data_paths = data_paths
         self.indices_path = indices_path
-
+        self.mat_size_path = mat_size_path
     def __len__(self):
         return len(self.data)
 
@@ -39,9 +39,9 @@ class DipoleDataset(IterableDataset):
                 if p/total >= worker_id/num_workers and (p/total < (worker_id+1)/num_workers):
                     file = torch.load(data_path)
                     index_file = torch.load(sorted(self.indices_path.iterdir())[p])
-                    print(data_path.name,sorted(self.indices_path.iterdir())[p].name)
+                    mat_size_file = torch.load(sorted(self.mat_size_path.iterdir())[p])
                     for j, tensor in enumerate(file):
-                        yield [tensor, index_file[j]]
+                        yield [tensor, index_file[j], mat_size_file[j]]
                     del file
 
 

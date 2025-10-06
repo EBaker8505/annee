@@ -14,7 +14,7 @@ import random
 import argparse
 from pathlib import Path
 from model import VanillaVAE
-from model_64 import LogVAE
+from model import LogVAE
 from dipole.dipole_model import DipoleNN
 from scdp.data.dataset import LmdbDataset
 import lz4.frame
@@ -23,8 +23,10 @@ import pickle
 from scipy.misc import derivative
 from torch.optim.lr_scheduler import ExponentialLR
 from dataset import EDDataset
+from dipole.dipole_dataset import DipoleDataset
 import bisect
 from torch import nn
+from torch.utils.data import DataLoader
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--input_path",
@@ -161,7 +163,7 @@ def show_density_ontop(input_mat, model):
     plt.axis('off')
     plt.savefig("ExampleED.png",bbox_inches='tight')
 
-def show_density_reconstruction(input_mat, model, out_string):
+def show_density_reconstruction(input_mat, recons_mat, out_string):
     size = torch.sum(input_mat)
     ##PLOTTING STARTS HERE##
     plot_mat = input_mat/size.item()
@@ -175,11 +177,10 @@ def show_density_reconstruction(input_mat, model, out_string):
     verts, faces,_,_ = measure.marching_cubes(plot_mat, 1e-5)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
     plt.axis('off')
-    input_mat = torch.tensor(input_mat).unsqueeze(0)
-    output, _, _, _ = model(input_mat)
+    output = recons_mat
     size = torch.sum(output)
     output = output/size.item()
-    model_mat = output[0][0].detach().numpy()
+    model_mat = output.detach().numpy()
     ax = fig.add_subplot(122,projection='3d')
     verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-8)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
@@ -187,49 +188,52 @@ def show_density_reconstruction(input_mat, model, out_string):
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
     verts, faces,_,_ = measure.marching_cubes(model_mat, 1e-5)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
+    print(np.sum(np.abs(np.subtract(model_mat,plot_mat))))
     plt.axis('off')
     plt.savefig(out_string,bbox_inches='tight')
 
 def show_density_reconstruction_log(input_mat, model, out_string, shift):
-    input_mat = torch.log10(input_mat)
+    # input_mat = (torch.log10(input_mat)/torch.log(torch.tensor([20]))).unsqueeze(0)
+    input_mat = (torch.log(input_mat)).unsqueeze(0)
     input_mat = input_mat+shift
     input_mat = input_mat/torch.max(input_mat)
-    size = torch.sum(input_mat)
+    size = torch.sum(torch.abs(input_mat[0]))
     ##PLOTTING STARTS HERE##
-    plot_mat = input_mat/size.item()
-    plot_mat = plot_mat.detach().numpy()
+    plot_mat = (input_mat[0])/size.item()
+    plot_mat = plot_mat.cpu().detach().numpy()
+    print(np.max(plot_mat),np.min(plot_mat))
     fig = plt.figure(figsize=(40,40))
     ax = fig.add_subplot(121,projection='3d')
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 3.5e-6)
+    #LOG10 VALUES - 3.5e-6,3.75e-6,4e-6#
+    #LOGE VALUES - 3e-6,5e-6,7e-6
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 3e-6)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 4e-6)
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 5e-6)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
-    verts, faces,_,_ = measure.marching_cubes(plot_mat, 4.5e-6)
+    verts, faces,_,_ = measure.marching_cubes(plot_mat, 7e-6)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
     plt.axis('off')
-    input_mat = torch.tensor(input_mat).unsqueeze(0)
     output, _, _, _ = model(input_mat)
-    output = avg_pool(output,7)
-    size = torch.sum(output)
-    output = output/size.item()
-    model_mat = output[0][0].detach().numpy()
+    size = torch.sum(torch.abs(output[0]))
+    output = (output[0])/size.item()
+    model_mat = output[0].cpu().detach().numpy()
     ax = fig.add_subplot(122,projection='3d')
 
-    verts, faces,_,_ = measure.marching_cubes(model_mat, 3.5e-6)
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 3e-6)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
-    verts, faces,_,_ = measure.marching_cubes(model_mat, 4e-6)
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 5e-6)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
-    verts, faces,_,_ = measure.marching_cubes(model_mat, 4.5e-6)
+    verts, faces,_,_ = measure.marching_cubes(model_mat, 7e-6)
     ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
     print(np.sum(np.abs(np.subtract(plot_mat,model_mat))))
     plt.axis('off')
     plt.savefig(out_string,bbox_inches='tight')
 
 def show_raw_density_from_log(input_mat, model, out_string, shift):
-    size = torch.sum(input_mat)
+    size = torch.sum(torch.abs(input_mat))
     plot_mat = input_mat/size.item()
+    input_mat = torch.log(input_mat)
     plot_mat = plot_mat.detach().numpy()
-    input_mat = torch.log10(input_mat)
     input_mat = input_mat+shift
     mult = torch.max(input_mat)
     input_mat = input_mat/mult
@@ -245,11 +249,10 @@ def show_raw_density_from_log(input_mat, model, out_string, shift):
     plt.axis('off')
     input_mat = torch.tensor(input_mat).unsqueeze(0)
     output, _, _, _ = model(input_mat)
-    output = avg_pool(output,7)
     output = output*mult
     output = output-shift
-    output = torch.pow(10,output)
-    size = torch.sum(output)
+    output = torch.pow(2.71828,output)
+    size = torch.sum(torch.abs(output))
     output = output/size.item()
     model_mat = output[0][0].detach().numpy()
     ax = fig.add_subplot(122,projection='3d')
@@ -263,31 +266,34 @@ def show_raw_density_from_log(input_mat, model, out_string, shift):
     plt.axis('off')
     plt.savefig(out_string,bbox_inches='tight')
 
-def show_density_reconstruction_log_line(input_mat,model,out_string,shift,slice_start):
-    input_mat = torch.log10(input_mat)
+def show_density_reconstruction_log_line(input_mat,model,out_string,shift,slice_start,length):
+    plt.rcParams.update({'font.size': 15})
+    input_mat = torch.log(input_mat)
     input_mat = input_mat+shift
     input_mat = input_mat/torch.max(input_mat)
     ##PLOTTING STARTS HERE##
     plot_mat = input_mat.detach()
-    fig = plt.figure(figsize=(40,4))
+    fig = plt.figure(figsize=(15,6))
     input_mat = torch.tensor(input_mat).unsqueeze(0)
     output, _, _, _ = model(input_mat)
     model_mat_trans = avg_pool(output,7)[0][0].detach()
-    print(torch.sum(torch.abs(plot_mat-model_mat_trans)))
     model_mat = output[0][0].detach()
     ax = fig.add_subplot(111)
-    plot_mat = plot_mat.view(64**3)[slice_start:slice_start+1000]
-    model_mat = model_mat.view(64**3)[slice_start:slice_start+1000]
-    model_mat_trans = model_mat_trans.view(64**3)[slice_start:slice_start+1000]
+    plot_mat = plot_mat.view(64**3)[slice_start:slice_start+length]
+    model_mat = model_mat.view(64**3)[slice_start:slice_start+length]
+    model_mat_trans = model_mat_trans.view(64**3)[slice_start:slice_start+length]
     boundary = plot_mat*0.05
-    xs = torch.linspace(0,64**3,64**3)[slice_start:slice_start+1000]
-    ax.plot(xs,plot_mat,linewidth=1,label="Ground Truth")
-    ax.plot(xs,model_mat,linewidth=1,label="Prediction")
-    ax.plot(xs,np.abs(plot_mat-model_mat),linewidth=1,label="Difference")
-    ax.plot(xs,boundary,linewidth=1,label="5% Boundary",linestyle="-")
-    ax.plot(xs,model_mat_trans,linewidth=1,label="MovingAverage")
-    ax.plot(xs,np.abs(plot_mat-model_mat_trans),linewidth=1,label="Difference_Trans")
+    xs = torch.linspace(0,64**3,64**3)[slice_start:slice_start+length]
+    ax.plot(xs,plot_mat,linewidth=2,label="Ground Truth")
+    ax.plot(xs,model_mat,linewidth=2,label="Prediction")
+    # ax.plot(xs,model_mat_trans,linewidth=1,label="Post Convolution")
+    ax.plot(xs,np.abs(plot_mat-model_mat),linewidth=2,label="Error")
+    # ax.plot(xs,boundary,linewidth=1,label="5% Boundary",linestyle="-")
+    # ax.plot(xs,np.abs(plot_mat-model_mat_trans),linewidth=1,label="Post Convolution Error")
     ax.legend()
+    fig.suptitle("Flattened Electron Density Comparison")
+    ax.set_xlabel("Voxel Index")
+    ax.set_ylabel("Pre Workup Electron Density")
     plt.savefig(out_string)
 
 def draw_molecule(input_mat,name):
@@ -317,14 +323,17 @@ def check_dipole(input_mat_list, dipole_model, model, dipole_list):
     torch.save(dipole_list,"true_dipoles.pt")
 
 def compare_dipoles(dipole_list_one,dipole_list_two):
-    fig = plt.figure()
+    plt.rcParams.update({'font.size': 15})
+    fig = plt.figure(figsize=(10,10))
+    x = [np.min(dipole_list_two),2]
     ax = fig.add_subplot((111))
     ax.scatter(dipole_list_one,dipole_list_two,marker=".",linewidths=0.01)
+    # ax.plot(x,x,ls="--",c="r")
     ax.set_xlabel("ANNEE Dipole")
     ax.set_ylabel("QM9 Dipole")
     ax.set_title("Comparison of dipoles via machine learning/ab initio")
     corr = stats.pearsonr(dipole_list_one,dipole_list_two)[0]
-    ax.text(0.5,0.5,"PearsonR: "+str(corr),horizontalalignment='center',verticalalignment='center', transform=ax.transAxes)
+    ax.text(0.5,0.8,"PearsonR: "+str(corr),horizontalalignment='center',verticalalignment='center', transform=ax.transAxes)
     plt.savefig("DipoleComparison.png")
 
 def visualise_inference(inf_list_list): 
@@ -649,7 +658,9 @@ def plot_density_projections(projected_density, atom_positions, alat, ax=None, *
         fig = ax.flatten()[0].get_figure()
     for i in range(3):
         # Transpose to get the orientation that we want
-        ax[i].imshow(projected_density[i].T, origin="lower", vmin=vmin, vmax=vmax, extent=extent)
+        im = ax[i].imshow(projected_density[i].T, origin="lower", vmin=vmin, vmax=vmax, extent=extent)
+
+        fig.colorbar(im)
         if atom_positions is not None:
             ax[i].scatter(
                 atom_positions[:, slices[i][0]], atom_positions[:, slices[i][1]], color="red", marker="x"
@@ -660,23 +671,30 @@ def plot_density_projections(projected_density, atom_positions, alat, ax=None, *
     return fig, ax
 
 def seb_visualisation(input_mat,model,out_string,shift):
-    input_mat = torch.log10(input_mat)
+    input_mat = input_mat.repeat_interleave(2,dim=0).repeat_interleave(2,dim=1).repeat_interleave(2,dim=2)
+    into_mat = input_mat.unsqueeze(0)
+    input_mat = torch.log(input_mat)
     input_mat = input_mat+shift
     input_mat = input_mat/torch.max(input_mat)
     ##PLOTTING STARTS HERE##
-    plot_mat = input_mat.detach().numpy()
+    plot_mat = (input_mat).detach().numpy()
     input_mat = torch.tensor(input_mat).unsqueeze(0)
-    output, _, _, _ = model(input_mat)
-    output = avg_pool(output,7)
-    model_mat = output[0][0].detach().numpy()
+    output, _, _, _ = model(into_mat)
+    model_mat = output[0][0].detach()
+    model_mat = torch.log(torch.abs(model_mat))
+    model_mat = model_mat+shift
+    model_mat = (model_mat/torch.max(model_mat)).numpy()
     projected_density = project_density(plot_mat)
     fig, ax = plot_density_projections(projected_density,None,1)
+
     plt.savefig(out_string+"truth.png")
     projected_density = project_density(model_mat)
     fig, ax = plot_density_projections(projected_density,None,1)
+
     plt.savefig(out_string+"recons.png")
     projected_density = project_density(torch.abs(torch.tensor(model_mat-plot_mat)).numpy())
     fig, ax = plot_density_projections(projected_density,None,1)
+
     plt.savefig(out_string+"diff.png")
 
 def avg_pool(input_mat,kernel_size):
@@ -689,19 +707,162 @@ def avg_pool(input_mat,kernel_size):
     mat_trans=pool_layer(mat_trans)
     return mat_trans
 
+def compare_latent_vectors(input_mat,model,shift,load_path=None):
+    if load_path is None:
+        vectors = []
+        orig_tensors = []
+        rots = [[0,0,0],[1,0,0],[2,0,0],[3,0,0],[0,1,0],[0,3,0]]
+        for rot in rots:
+            tensor_rot1 = torch.rot90(input_mat.unsqueeze(0),k=rot[0],dims=(1,2))
+            tensor_rot1 = torch.rot90(tensor_rot1,k=rot[1],dims=(1,3))
+            for i in range(0,4):
+                tensor_rot2 = torch.rot90(tensor_rot1,k=i,dims=(2,3)).unsqueeze(0)
+                tensor = torch.log10(tensor_rot2)
+                tensor = tensor+shift
+                tensor = tensor/torch.max(tensor)
+                orig_tensors.append(tensor)
+                mu, logvar, _ = model.encode(tensor)
+                app_tensor = torch.cat((mu,logvar),1)[0]
+                vectors.append(app_tensor/app_tensor.norm())
+        torch.save(vectors,"LatentVectors.pt")
+    else:
+        vectors = torch.load(load_path)
+    print("Getting Sims...")
+    sims = torch.zeros(24,24)
+    tsims = torch.zeros(24,24)
+    for i, tensor in enumerate(vectors):
+        for j, tensor2 in enumerate(vectors):
+            sims[i][j] = torch.dot(tensor,tensor2)
+    for i, tensor in enumerate(orig_tensors):
+        for j, tensor2 in enumerate(orig_tensors):
+            tsims[i][j] = torch.sum(torch.abs(tensor-tensor2))
+    print(torch.mean(sims))
+    sims = sims.detach().numpy()
+    fig, ax = plt.subplots()
+    im = ax.imshow(sims)
+    ax.figure.colorbar(im,ax=ax)
+    ax.set_xlabel("Rotated Input Tensor Index")
+    ax.set_ylabel("Rotated Input Tensor Index")
+    fig.suptitle("Comparison of latent vectors of rotated tensors")
+    plt.savefig("LatentVectors.png")
+    print(torch.mean(tsims))
+    tsims = tsims.detach().numpy()
+    fig, ax = plt.subplots()
+    im = ax.imshow(tsims)
+    ax.figure.colorbar(im,ax=ax)
+    ax.set_xlabel("Rotated Input Tensor Index")
+    ax.set_ylabel("Rotated Input Tensor Index")
+    fig.suptitle("Comparison of original tensors")
+    plt.savefig("RotatedTensors.png")
+
+def reconstructed_values_distribution(orig_mat,recon_mat,out_string):
+    orig_mat = torch.log(orig_mat)
+    orig_mat = orig_mat+13
+    orig_mat = orig_mat/torch.max(orig_mat)
+    recon_mat = torch.log(recon_mat)
+    recon_mat = recon_mat+13
+    recon_mat = recon_mat/torch.max(recon_mat)
+    plot_mat = orig_mat.view(64**3).cpu().detach().numpy()
+    fig = plt.figure(figsize=(12,12))
+    ax = fig.add_subplot(111)
+    model_mat = recon_mat.view(64**3).cpu().detach().numpy()
+    xs = np.linspace(np.min(plot_mat),np.max(plot_mat),2000)
+    error = [i*0.1 for i in xs]
+    ax.scatter(model_mat,plot_mat,linewidths=0.1)
+    ax.plot(xs,xs,c="r",ls="--")
+    plt.fill_between(xs,xs+error,xs-error,edgecolor="#ff7f0e",facecolor="#ff7f0e",alpha=0.4)
+    ax.set_xlabel("ANNEE Reconstruction",fontsize=16)
+    ax.set_ylabel("QM9 Data",fontsize=16)
+    fig.suptitle("Reconstructed against Original Electron Density Before workup",fontsize=24)
+    plt.savefig(out_string)
+
+def save_reconstructed_density(input_mat,model,shift):
+    torch.save(input_mat,"QM9Density.pt")
+    input_mat = torch.log(input_mat).unsqueeze(0)
+    input_mat = input_mat+shift
+    mult = torch.max(input_mat)
+    # mult = 1
+    input_mat = input_mat.unsqueeze(1)/mult
+    mu, log_var = model.encode(input_mat)
+    z = model.reparameterize(mu, log_var)
+    output = model.decode(z)
+    smooth_output = model.smooth(output)
+    output = smooth_output[0][0]*mult
+    output = output-shift
+    output = torch.pow(2.71828,output)
+    torch.save(output,"ReconstructedDensity.pt")
+
+def generate_random_molecules(model,mult,shift):
+    fig = plt.figure(figsize=(60,60))
+    axs = [(331),(332),(333),(334),(335),(336),(337),(338),(339)]
+    for ax_num in axs:
+        ax = fig.add_subplot(ax_num,projection="3d")
+        print("Pass",flush=True)
+        z = torch.randn(256)
+        output = model.decode(z)
+        output = output[0][0]*mult
+        output = output-shift
+        output = torch.pow(2.71828,output)
+        output = (output/torch.sum(output)).detach().numpy()
+        print(np.max(output),np.min(output))
+        verts, faces,_,_ = measure.marching_cubes(output, 1e-8)
+        ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.1, color="paleturquoise")
+        verts, faces,_,_ = measure.marching_cubes(output, 1e-7)
+        ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 0.3, color="mediumslateblue")
+        verts, faces,_,_ = measure.marching_cubes(output, 1e-5)
+        ax.plot_trisurf(verts[:,0],verts[:,1],faces,verts[:,2],lw=1,alpha = 1, color="blueviolet")
+        plt.axis("off")
+        plt.subplots_adjust(wspace=0, hspace=0)
+    plt.savefig("GeneratedMolecules.png",bbox_inches='tight')
+
+def preprocess_single_mat(mat,index):
+    pad_dims = [0,0,0,0,0,0]
+    dims = torch.tensor(mat.size())
+    max_dim = torch.max(dims).item()
+    mat = torch.abs(mat)
+    value = torch.min(mat)/2
+    for i, dim in enumerate(dims):
+        if dim < max_dim:
+            pad_dims[2*i] = math.ceil((max_dim-dim)/2)
+            pad_dims[2*i+1] = math.floor((max_dim-dim)/2)
+            pad_dims.reverse()
+    mat = f.pad(mat, tuple(pad_dims), mode='constant', value=value.item()).float()
+    mat.unsqueeze_(0)
+    mat.unsqueeze_(0)
+    mat = f.interpolate(mat, (64,64,64), mode="trilinear")[0][0].float()
+    axis = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/princ_axes.pt")[index]
+    theta = torch.acos(torch.dot(axis,torch.tensor([1,0,0],dtype=torch.float32)))
+    psi = torch.acos(torch.dot(axis,torch.tensor([0,1,0],dtype=torch.float32)))
+    phi = torch.acos(torch.dot(axis,torch.tensor([0,0,1],dtype=torch.float32)))
+    # mat = rotate_batch(mat.unsqueeze(0),theta,psi,phi,1,"cpu").squeeze(0).to("cpu")
+    return mat
 #VISUALISE DENSITY#
-model = LogVAE(in_channels=1,latent_dim=1024,kld_weight=0.005,mat_dim=64,hidden_dims=[16, 32, 64, 128, 256])
-index = 22
+model = LogVAE(in_channels=1,latent_dim=256,kld_weight=0.005,mat_dim=64,hidden_dims=[32,64,128,256,512,256],activation_function=nn.LeakyReLU(),pool_kernel_dims=[7])
+index = 24
 val_path = Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/val_data")
 dataset = EDDataset(val_path)
 #Searches the dataset for the correct molecule#
 for i, data in enumerate(dataset):
     if i == index:
-        load_mat = data
+        load_mat = data.float()
         break
-model.load_state_dict(torch.load("model.pt", weights_only=True, map_location=torch.device('cpu')))
+# mats = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/scdp/PredictedEDs.pt",map_location="cpu")
+# sizes = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/scdp/EDDims.pt",map_location="cpu")
+
+# mat1 = mats[0:sizes[0][0]*sizes[0][1]*sizes[0][2]].view((sizes[0][0],sizes[0][1],sizes[0][2]))
+# mats = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/scdp/QM9EDs.pt",map_location="cpu")
+# mat2 = mats[0:sizes[0][0]*sizes[0][1]*sizes[0][2]].view((sizes[0][0],sizes[0][1],sizes[0][2]))
+# mat2 = preprocess_single_mat(mat2,999)
+# mat1 = preprocess_single_mat(mat1,999)
+# mat2 = mats[sizes[0][0]*sizes[0][1]*sizes[0][2]:(sizes[1][0]*sizes[1][1]*sizes[1][2]+sizes[0][0]*sizes[0][1]*sizes[0][2])].view((sizes[1][0],sizes[1][1],sizes[1][2]))
+
+model.load_state_dict(torch.load("model.pt", weights_only=True,map_location="cpu"))
 model.eval()
-show_density_reconstruction(load_mat,model,"ED1.png")
+# generate_random_molecules(model,15,13)
+# show_density_reconstruction_log_line(load_mat,model,"ThesisEDLine.png",13,95000,400)
+# seb_visualisation(load_mat,model,"ThesisED",13)
+save_reconstructed_density(load_mat,model,13)
+show_density_reconstruction(torch.load("QM9Density.pt"),torch.load("ReconstructedDensity.pt"),"ED"+str(index)+".png")
 
 #CHECK DIPOLE PREDICTION#
 # dipole_model = DipoleNN(in_channels=64*2,hidden_dims=[128,64,32,16])
@@ -733,28 +894,27 @@ show_density_reconstruction(load_mat,model,"ED1.png")
 # print(stats.pearsonr(qm9_dipoles,italian_dipoles))
 
 #DIPOLE CHECKING#
-# x = torch.load("dipoles-witheval.pt")
-# dipole_list_one = [i[0]*29.885 for i in x]
-# dipole_list_two = [i[1] for i in x]
+# x = torch.load("dipoles.pt",map_location=torch.device("cpu"))
+# dipole_list_one = [(i[0][0])*56 for i in x if i[0][0]!=0] #*29.5564
+# dipole_list_two = [i[1]*56 for i in x if i[0][0]!=0]
 # compare_dipoles(dipole_list_one,dipole_list_two)
-# compare_three_dipoles(my_dipoles,qm9_dipoles,italian_dipoles)
+
+#DIPOLE DISTRIBUTION CHECKS#
 # dipole_list = torch.tensor(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/scripts/dipole/dipole_moments.pt"))
 # dipole_list = dipole_list/torch.max(dipole_list)
-#dipole_list = torch.pow(dipole_list,1/2)
+# dipole_list = torch.pow(dipole_list,1/2)
 # check_dipole_dist(dipole_list)
 
 
 #CHECK DIPOLE MODEL#
-# input_mat_list = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_data/validationmats0.pt")
-# input_mat_inds = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices/val_inds/validationmatinds0.pt")
-# input_mat_inds = input_mat_inds[:50]
-# input_mat_list = input_mat_list[:50]
-# dipole_calc = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/scripts/dipole/dipole_moments.pt")
-# dipole_calc = [x for i, x in enumerate(dipole_calc) if i in input_mat_inds]
-# check_dipole(input_mat_list, dipole_model, model, dipole_calc)
-# calc_dipoles = torch.load("calc_dipoles.pt")
-# true_dipoles = torch.load("true_dipoles.pt")
-# calc_dipoles = np.array([x.squeeze(0).squeeze(0) for x in calc_dipoles])
+# calc_dipoles = torch.load("dipoles.pt",map_location="cpu")
+# true_dipoles = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/scripts/dipole/ValDipolesInOrder.pt")
+# calc_dipoles = [x.numpy()[0]*29.5564 for x in calc_dipoles]
+# true_dipoles = [x for i,x in enumerate(true_dipoles) if i < 20080]
+# print(len(calc_dipoles))
+# print(len(true_dipoles))
+# print(calc_dipoles[0])
+# print(true_dipoles[0])
 # compare_dipoles(calc_dipoles,true_dipoles)
 
 #INFERENCE CHECK##

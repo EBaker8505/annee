@@ -1,6 +1,7 @@
 import torch
 from pathlib import Path
 from rdkit import Chem
+from rdkit.Chem import Draw
 import csv
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
@@ -13,7 +14,12 @@ total = 0
 with open('dipoles.csv', 'w', newline='') as csvfile:
     writer = csv.writer(csvfile,delimiter=',')
     for i, molecule in enumerate(supply):
-        if molecule != None:
-            SMILES = rdMolStandardize.StandardizeSmiles(Chem.MolToSmiles(molecule))
-            DIPOLE = dipoles[i]
-            writer.writerow([SMILES] + [str(DIPOLE)])
+        if i == 422:
+            img = Draw.MolToImage(molecule)
+            img.save("Molecule.png")
+            print(rdMolStandardize.StandardizeSmiles(Chem.MolToSmiles(molecule)))
+            e = d
+        # if molecule != None:
+        #     SMILES = rdMolStandardize.StandardizeSmiles(Chem.MolToSmiles(molecule))
+        #     DIPOLE = dipoles[i]
+        #     writer.writerow([SMILES] + [str(DIPOLE)])

@@ -49,7 +49,7 @@ class DipoleNN(nn.Module):
                 nn.Linear(self.in_channels, 1),
                 nn.BatchNorm1d(1)
             ))
-
+        layers.append(nn.LeakyReLU())
         self.forward_network = nn.Sequential(*layers)
         print(self.forward_network)
 
@@ -76,7 +76,28 @@ class LogVAE(nn.Module):
                  loss_type: str = "Normal",
                  hidden_dims: list = None,
                  diff_weight: float = 0.,
+                 activation_function = nn.LeakyReLU(),
+                 pool_kernel_dims: list = None,
                  **kwargs) -> None:
+        """
+        The initialisation for the VAE.
+        in_channels : Number of input channels to model (typically 1)
+
+        latent_dim : Dimensionality of latent space vectors mu and log_var. 1024 has been found to be  good fit
+
+        mat_dim : The dimensions of the input tensor, here 64 is one of the only usable dimensions to allow proper recontsruction
+
+        loss_type : Defines what operations to use before loss. (Normal is nothing). SQRT is square rooting
+
+        hidden_dims : List of length 5 defining the dimensions of the hidden layers for the convolution and deconvolution layers, e.g. [a,b,c,d,e]
+        
+        diff_weight : The weighting to put on the differential loss term in the loss funciton - if 0 then none, if v. large then model would learn 
+        to reconstruct differential rather than raw value
+        
+        activation_function : What activation function to use on each layer. Final layer does have one as output is between 0 and 1
+
+        pool_kernel_dims : Size of kernel cubes to use in the final smoothing step - bigger = larger box to average over. MUST BE ODD NUMBERS!!
+        """
         super(LogVAE, self).__init__()
         self.anneal = 0
         self.latent_dim = latent_dim
@@ -85,36 +106,41 @@ class LogVAE(nn.Module):
         self.loss_type = loss_type
         self.diff_weight = diff_weight
         self.hidden_dims = hidden_dims
+        self.activation_function = activation_function
+        self.pool_kernel_dims = pool_kernel_dims
         modules = []
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 64!! ##
         modules.append(nn.Sequential(
-            nn.Conv3d(in_channels, out_channels=hidden_dims[0],kernel_size= 3, stride= 1),
+            nn.Conv3d(in_channels, out_channels=hidden_dims[0],kernel_size= 6, stride= 1),
             nn.BatchNorm3d(hidden_dims[0]),
-            nn.LeakyReLU()))
-        #^ OUTPUT Bxh[0]x62x62x62
+            self.activation_function))
+        #^ OUTPUT Bxh[0]x59x59x59
         modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[0],out_channels=hidden_dims[1],kernel_size = 3, stride=1),
+            nn.Conv3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 5, stride= 1),
             nn.BatchNorm3d(hidden_dims[1]),
-            nn.LeakyReLU()))
-        #^ OUTPUT Bxh[1]x60x60x60
+            self.activation_function))
+        #^ OUTPUT Bxh[1]x55x55x55
         self.enc1 = nn.Sequential(*modules)
         modules = []
-        self.pool1 = nn.MaxPool3d(kernel_size=4,stride=4,padding=0,dilation=1,return_indices=True)
-        #^ OUTPUT Bxh[1]x15x15x15
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
+        self.pool1 = nn.Sequential(
+            nn.Conv3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 4, stride=3),
             nn.BatchNorm3d(hidden_dims[2]),
-            nn.LeakyReLU()))
-        #^ OUTPUT Bxh[2]x12x12x12
+            self.activation_function)
+        #^ OUTPUT Bxh[1]x18x18x18
         modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 3, stride= 1),
+            nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 5, stride= 1),
             nn.BatchNorm3d(hidden_dims[3]),
-            nn.LeakyReLU()))
+            self.activation_function))
+        #^ OUTPUT Bxh[2]x14x14x14
+        modules.append(nn.Sequential(
+            nn.Conv3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 5, stride= 1),
+            nn.BatchNorm3d(hidden_dims[4]),
+            self.activation_function))
         #^ OUTPUT Bxh[4]x10x10x10
         modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[3],out_channels=hidden_dims[4],kernel_size = 2, stride=2),
-            nn.BatchNorm3d(hidden_dims[4]),
-            nn.LeakyReLU()))
+            nn.Conv3d(hidden_dims[4],out_channels=hidden_dims[5],kernel_size = 2, stride=2),
+            nn.BatchNorm3d(hidden_dims[5]),
+            self.activation_function))
         #^ OUTPUT Bxh[4]x5x5x5
         self.enc2 = nn.Sequential(*modules)
         self.fc_mu = nn.Linear(hidden_dims[-1]*5**3, latent_dim)
@@ -130,31 +156,34 @@ class LogVAE(nn.Module):
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 2, stride= 2),
             nn.BatchNorm3d(hidden_dims[1]),
-            nn.LeakyReLU()))
+            self.activation_function))
         #^ OUTPUT Bxh[0]x10x10x10
         modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 3, stride=1),
+            nn.ConvTranspose3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 5, stride=1),
             nn.BatchNorm3d(hidden_dims[2]),
-            nn.LeakyReLU()))
-        #^ OUTPUT Bxh[1]x12x12x12
+            self.activation_function))
+        #^ OUTPUT Bxh[1]x14x14x14
         modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[2],out_channels=hidden_dims[3],kernel_size = 4, stride=1),
+            nn.ConvTranspose3d(hidden_dims[2],out_channels=hidden_dims[3],kernel_size = 5, stride=1),
             nn.BatchNorm3d(hidden_dims[3]),
-            nn.LeakyReLU()))
-        #^ OUTPUT Bxh[3]x15x15x15
+            self.activation_function))
+        #^ OUTPUT Bxh[3]x18x18x18
         self.dec1 = nn.Sequential(*modules)
-        self.unpool1 = nn.MaxUnpool3d(kernel_size=4,stride=4,padding=0)
-        #^ OUTPUT Bxh[3]x60x60x60
+        self.unpool1 = nn.Sequential(
+            nn.ConvTranspose3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 4, stride= 3),
+            nn.BatchNorm3d(hidden_dims[4]),
+            self.activation_function)
+        #^ OUTPUT Bxh[3]x55x55x55
         modules = []
         modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 3, stride= 1),
-            nn.BatchNorm3d(hidden_dims[4]),
-            nn.LeakyReLU()))
-        #^ OUTPUT Bxh[4]x62x62x62
+            nn.ConvTranspose3d(hidden_dims[4], out_channels=hidden_dims[5],kernel_size= 5, stride= 1),
+            nn.BatchNorm3d(hidden_dims[5]),
+            self.activation_function))
+        #^ OUTPUT Bxh[4]x59x59x59
         modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[4],out_channels=1,kernel_size = 3, stride=1),
+            nn.ConvTranspose3d(hidden_dims[5],out_channels=1,kernel_size = 6, stride=1),
             nn.BatchNorm3d(1),
-            nn.LeakyReLU()))
+            self.activation_function))
         #^ OUTPUT Bx1x6x64x64
         self.dec2 = nn.Sequential(*modules)
     def encode(self, input: torch.Tensor) -> list[torch.Tensor]:
@@ -164,9 +193,9 @@ class LogVAE(nn.Module):
         :param input: (Tensor) Input tensor to encoder [N x C x H x W]
         :return: (Tensor) List of latent codes
         """
-        input = input.unsqueeze(1)
+        input = input.unsqueeze(1) #Match 5D input requirements for 3 spacial dimensions
         encode1 = self.enc1(input)
-        encode2, ind1 = self.pool1(encode1)
+        encode2 = self.pool1(encode1)
         result = self.enc2(encode2)
         result = torch.flatten(result, start_dim=1)
         # Split the result into mu and var components
@@ -174,9 +203,9 @@ class LogVAE(nn.Module):
         mu = self.fc_mu(result)
         log_var = self.fc_var(result)
         log_var = torch.clamp(log_var, max = 10)
-        return [mu, log_var, ind1]
+        return [mu, log_var]
 
-    def decode(self, z: torch.Tensor, ind1) -> torch.Tensor:
+    def decode(self, z: torch.Tensor) -> torch.Tensor:
         """
         Maps the given latent codes
         onto the image space.
@@ -186,9 +215,22 @@ class LogVAE(nn.Module):
         result = self.decoder_input(z)
         result = result.view(-1, self.hidden_dims[0], 5, 5, 5)
         decode1 = self.dec1(result)
-        decode2 = self.unpool1(decode1, ind1)
+        decode2 = self.unpool1(decode1)
         result = self.dec2(decode2)
         return result
+
+    def avg_pool(self,input_mat,kernel_size):
+        """
+        input_mat : matrix to transform
+        kernel_size : size of one side of cubic "box" within which the averages are calculated (must be odd number)
+        This function is to ensure a smooth density is outputted to aid with learning, we have found without it
+        an oscillatory function is produced that slightly hinders visualisation and learning.
+        """
+        pool_layer = nn.AvgPool3d(kernel_size,1,0)
+        pad_amount = int((kernel_size-1)/2)
+        mat_trans = F.pad(input_mat,(pad_amount,pad_amount,pad_amount,pad_amount,pad_amount,pad_amount),mode="replicate")
+        mat_trans=pool_layer(mat_trans)
+        return mat_trans
 
     def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
         """
@@ -202,11 +244,18 @@ class LogVAE(nn.Module):
         eps = torch.randn_like(std)
         return eps * std + mu
 
+    def smooth(self, input: torch.Tensor) -> torch.Tensor:
+        if self.pool_kernel_dims is not None:
+            for kernel in self.pool_kernel_dims:
+                input = self.avg_pool(input,kernel)
+        return input
+    
     def forward(self, input: torch.Tensor, **kwargs) -> list[torch.Tensor]:
-        input = input.unsqueeze(1)
-        mu, log_var, ind1 = self.encode(input)
-        z = self.reparameterize(mu, log_var)
-        return  [self.decode(z, ind1), input, mu, log_var]
+        mu, log_var = self.encode(input) #Encode data into mu and log_var
+        z = self.reparameterize(mu, log_var) #Reparameterization trick to allow backprop through decoder
+        output = self.decode(z) #Decode z into densities
+        smooth_output = self.smooth(output) #Smooth outputted density
+        return  [smooth_output, input, mu, log_var]
 
     def create_diff_matrix(self, input: torch.Tensor) -> list[torch.Tensor]:
         z_diff = torch.zeros(input.shape)
