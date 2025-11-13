@@ -1,0 +1,18 @@
+train:
+    learning_rate : 0.00001 #lr in training loop
+    epochs : 75 #maximum number of epochs to complete
+    gamma : 0.9 #annealing rate of lr, lr = lr*gamma every epoch
+    kld_weight : 1e-4 #weighting for the KLD loss term in the loss function
+    warmup_time : 1000 #time for annealing of the KLD weight to reach half the above value after starting at 0
+    batch_size : 8 #batch size
+
+model:
+    latent_dim : 256 #dimension of one of the mu/log_var vectors
+    kernel_size : 6 #size of the convolutional kernel used in the patch embedding
+    kernel_overlap : 2 #overlap of the convolutional kernel
+    token_dimension : 512 #number of output channels from the convolution that are fed through the transformer
+    max_input_size : 128 #maximum input spacial dimension on any one of the X,Y,Z axes
+    num_transformer_blocks : 4 #number of transformer blocks either side of the variational bottleneck
+    num_transformer_heads : 4 #number of transformer heads
+    feed_forward_ratio : 3 #ratio in the feed forward layer of the transformer block
+    pool_method : "SUM" #type of pooling used to extract the latent vector from the variational tokens
