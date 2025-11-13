@@ -42,4 +42,35 @@ class EDDataset(IterableDataset):
                         yield tensor
                     del file
 
+class IndexedDataset(IterableDataset):
+
+    def __init__(self, data_paths, indices_path):
+        self.data_paths = data_paths
+        self.indices_path = indices_path
+    def __len__(self):
+        return len(self.data)
+
+    def __iter__(self):
+        worker_info = torch.utils.data.get_worker_info()
+        if worker_info == None:
+            for p, data_path in enumerate(sorted(self.data_paths.iterdir())):
+                file = torch.load(data_path)
+                index_file = torch.load(sorted(self.indices_path.iterdir())[p])
+                for j, tensor in enumerate(file):
+                    yield [tensor, index_file[j]]
+                del file
+                del index_file
+        else:
+            worker_id = worker_info.id
+            num_workers = worker_info.num_workers
+            total = 0
+            for data_path in self.data_paths.iterdir():
+                total+=1
+            for p, data_path in enumerate(sorted(self.data_paths.iterdir())):
+                if p/total >= worker_id/num_workers and (p/total < (worker_id+1)/num_workers):
+                    file = torch.load(data_path)
+                    index_file = torch.load(sorted(self.indices_path.iterdir())[p])
+                    for j, tensor in enumerate(file):
+                        yield [tensor, index_file[j]]
+                    del file
 

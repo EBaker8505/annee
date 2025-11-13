@@ -1,6 +1,6 @@
 import torch
 from pathlib import Path
-from scdp.data.dataset import LmdbDataset
+from annee.annee.scripts.lmdbdataset import LmdbDataset
 import numpy
 from train_log import rotate_batch
 array = []

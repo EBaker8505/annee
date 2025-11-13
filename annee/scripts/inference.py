@@ -1,106 +1,179 @@
-import torch
-import argparse
+import torch, csv, yaml, argparse
 from pathlib import Path
-from model import LogVAE
-from dipole.dipole_model_log import DipoleNN
-from dataset import EDDataset
-from dipole.dipole_dataset import DipoleDataset
+from model import ANNEEForm, DownstreamPredictor
+from utils import pad_collate_fn_3d, get_padding_mask
+from dataset import IndexedDataset
 from torch.utils.data import DataLoader
-from train import get_rot_mat
-from train import rotate_batch
-from torch import nn
-import random
+from ignite.metrics import SSIM
+from ignite.metrics import PSNR
 
-def check_VAE():
-    with torch.no_grad():
-        dataset = EDDataset(data_path)
-        dataloader = DataLoader(dataset,num_workers=1,batch_size=1)
-        benchlist = []
-        charges = []
-        for i, data in enumerate(dataloader):
-            data = data.float().to(device)
-            based_input = torch.log(data)
-            data = (based_input/torch.log(torch.tensor([2.71828]).to(device)))
-            data = data+13
-            max = torch.max(torch.abs(data))
-            data = data/max
-            charges.append(torch.sum(data).item())
-            # data = rotate_batch(data,torch.tensor(random.randint(0,360)),torch.tensor(random.randint(0,360))
-            #                     ,torch.tensor(random.randint(0,360)),data.shape[0],device)
-            output, input, mu, log_var = [x.detach() for x in model(data)]
-            output = output*max
-            output = output-13
-            output = output*torch.log(torch.tensor([2.71828]).to(device))
-            # loss = model.loss_function(output,input,mu,log_var)['Reconstruction_Loss']
-            norm_output = torch.div(output,torch.sum(torch.abs(output))).squeeze(1)
-            norm_input = torch.div(based_input,torch.sum(torch.abs(based_input))).squeeze(1)
-            score = torch.sum(torch.abs(torch.subtract(norm_output,norm_input)))*100
-            benchlist.append(score)
-            if i%1000 == 0:
-                print(i, "/", 20000)
-                print(benchlist[-1])
-            del data
-            del norm_output
-            del norm_input
-            del score
-    torch.save(benchlist,out_path)
-def check_dipole_model():
-    dataset = DipoleDataset(data_path,dipoles_path)
-    dataloader = DataLoader(dataset,num_workers=1,batch_size=64)
-    dipole_model = DipoleNN(in_channels=2048,hidden_dims=[2048,256,16]).to(device)
-    dipole_model.load_state_dict(torch.load(dipole_model_path, weights_only=True,map_location=device))
-    dipole_model.eval()
-    benchlist = []
-    for i, data in enumerate(dataloader):
-            tensor = data[0].to(device)
-            dipoles = data[1].to(device)
-            tensor = torch.log10(tensor)
-            tensor = tensor + 13
-            tensor = tensor/(torch.max(tensor))
-            # data = rotate_batch(data,torch.tensor(random.randint(0,360)),torch.tensor(random.randint(0,360))
-            #                     ,torch.tensor(random.randint(0,360)),data.shape[0],device)
-            mu, logvar, _ = model.encode(tensor)
-            dipole_input = torch.cat((mu,logvar),1)
-            moments = dipole_model(dipole_input)
-            for j,moment in enumerate(moments):
-                benchlist.append([moment.item(),dipoles[j].item()])
-            del data
-            del tensor
-            del moments
-    torch.save(benchlist,out_path)
+def get_inf_values(model, dataloader):
+    reconstruction_losses = []
+    downstream_prediction_losses = []
+    ssims = []
+    psnrs = []
+    true_values = []
+    predicted_values = []
+    for indexed_data in validation_loader:
+        data = indexed_data[0].to(device)
+        _, H, W, D = data.shape
+        if H > 128 or W > 128 or D > 128:
+            continue
+        indices = indexed_data[1]
+        pred_vals = prediction_values[indices]
+
+        data_sizes = mat_sizes[indexed_data[1]].to(device)
+        key_padding_mask, padding_mask = get_padding_mask(data.shape,data_sizes,kernel_size)
+        key_padding_mask = key_padding_mask.to(device)
+        padding_mask = padding_mask.to(device)
+            # Make predictions for this batch
+        #Modifying the data to assist with learning#
+        with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+            data = torch.abs(data)
+            data = torch.log(data)
+            data = data+torch.abs(torch.min(data))
+            data = data/(torch.max(torch.abs(data))) 
+            output, input, mu, log_var, predictions = model_downstream(data,key_padding_mask)
+            loss_out = model_downstream.loss_function(output, input, mu, log_var, pred_vals, predictions, padding_mask, key_padding_mask)
+            reconstruction_losses.append(loss_out['Reconstruction_Loss'].item())
+            downstream_prediction_losses.append(loss_out['Downstream_Loss'].item())
+            ssims.append(SSIM(output,input))
+            psnrs.append(PSNR(output,input))
+            true_values.append(pred_vals)
+            predicted_values.append(predictions)
+
+    return reconstruction_losses, downstream_prediction_losses, ssims, psnrs, true_values, predicted_values
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_path",
                         type=Path,
-                        help="Path to input data (val/test).",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/test_data"))
-    parser.add_argument("--out_path",
-                        type=Path,
-                        help="Path to store the output loss",
-                        default=Path("inference_testset.pt"))
+                        help="Path to the data folder with val_data, val_inds, train_data and train_inds inside.",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_raw"))
     parser.add_argument("--model_path",
                         type=Path,
-                        help="Path to the VAE",
-                        default=Path("model.pt"))
-    parser.add_argument("--dipole_model_path",
+                        help="Location of the folder containing config.yaml and model.pt from the pretrained ANNEE-Former",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-FormRaw"))
+    parser.add_argument("--downstream_path",
                         type=Path,
-                        help="Path to the dipole model",
-                        default=Path("dipole_model.pt"))
-    parser.add_argument("--dipoles_path",
+                        help="Location of the folder containing config.yaml and model.pt from the new downstream model (if the first run then model.pt will be created in the folder)",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Downstream_SUM_full"))
+    parser.add_argument("--values_path",
                         type=Path,
-                        help="Path to the data indices",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_64/val_dipoles"))
-
+                        help="Location of the values that are to be predicted by the model. The values should be provided using the same indexing as the val_inds and train_inds",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/qm9_molnet/gdb9.sdf.csv"))
+    parser.add_argument("--out_path",
+                        type=Path,
+                        help="Location to save all inference tensors to, will create a new folder if one does not already exist.",
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Downstream_SUM_full/inference"))
+    parser.add_argument("--name",
+                        type=str,
+                        help="Name of WANDB run",
+                        default="Trial run")       
     args: argparse.Namespace = parser.parse_args()
     data_path = args.data_path
-    out_path = args.out_path
     model_path = args.model_path
-    dipole_model_path = args.dipole_model_path
-    dipoles_path = args.dipoles_path
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    model = LogVAE(in_channels=1,latent_dim=4,kld_weight=0.005,mat_dim=128,hidden_dims=[128,256,512,1024,2048],activation_function=nn.LeakyReLU(),pool_kernel_dims=[7]).to(device)
-    model.load_state_dict(torch.load(model_path,weights_only=True,map_location=device))
-    model.eval()
-    check_VAE()
+    downstream_path = args.downstream_path
+    values_path = args.values_path
+    out_path = args.out_path
+    name = args.name
 
+    config_path = model_path / "config.yaml"
+    config_downstream = downstream_path / "config.yaml"
+    val_path = data_path / "val_data"
+    val_inds = data_path / "val_inds"
+
+    check_path = model_path / "model.pt"
+    model_downstream_path = downstream_path / "model.pt"
+
+    #LOAD HYPERPARAMS#
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    config = yaml.safe_load(open(config_path))
+    config_downstream = yaml.safe_load(open(config_downstream))
+    lr = config_downstream['train']['learning_rate']
+    EPOCHS = config_downstream['train']['epochs']
+    gamma = config_downstream['train']['gamma']
+    batch_size = config_downstream['train']['batch_size']
+    kld_weight = float(config_downstream['train']['kld_weight'])
+    warmup_time = float(config_downstream['train']['warmup_time'])
+    downstream_weight = config_downstream['train']['downstream_weight']
+
+    hidden_dims = config_downstream['model']['hidden_dims']
+    num_of_downstream_heads = config_downstream['model']['num_of_downstream_heads']
+    pool_method = config_downstream['model']['pool_method']
+
+    token_dimension = config['model']['token_dimension']
+    num_transformer_blocks = config['model']['num_transformer_blocks']
+    num_transformer_heads = config['model']['num_transformer_heads']
+    feed_forward_ratio = config['model']['feed_forward_ratio']
+    max_input_size = config['model']['max_input_size']
+    kernel_size = config['model']['kernel_size']
+    kernel_overlap = config['model']['kernel_overlap']
+    latent_dim = config['model']['latent_dim']
+    pool_method = config['model']['pool_method']
+    print("Train params: ", config['train'])
+    print("Model params", config['model'])
+    #LOAD DATASETS#
+    validation_data = IndexedDataset(val_path,val_inds)
+    validation_loader =  DataLoader(validation_data,batch_size=batch_size,shuffle=False,num_workers=4,prefetch_factor=6,collate_fn=pad_collate_fn_3d)
+    #LOAD MODELS#
+    model = ANNEEForm(latent_dim=latent_dim,kld_weight=kld_weight,num_transformer_blocks=num_transformer_blocks,
+    num_transformer_heads=num_transformer_heads,feed_forward_ratio=feed_forward_ratio,kernel_size=kernel_size,token_dimension=token_dimension,
+    kernel_overlap = kernel_overlap, device=device,pool_method=pool_method).to(device)
+
+    model_downstream = DownstreamPredictor(model,
+                 hidden_dims = hidden_dims,
+                 num_of_downstream_heads = num_of_downstream_heads,
+                 latent_dimension = latent_dim,
+                 kld_weight = kld_weight,
+                 downstream_weight = downstream_weight).to(device)
+    if check_path.exists():
+        model.load_state_dict(torch.load(check_path, weights_only=True))
+        print("Loaded model from checkpoint (FORMER)")
+    else:
+        print("No existing checkpoint found, loaded new model")
+
+    if model_downstream_path.exists():
+        model_downstream.load_state_dict(torch.load(model_downstream_path, weights_only=True))
+        print("Loaded model from checkpoint")
+    else:
+        print("No existing checkpoint found, loaded new model")
+
+    dataset_values = torch.zeros(0,num_of_downstream_heads)
+
+    with open(values_path, "r") as file:
+        reader = csv.reader(file)
+        for i,line in enumerate(reader):
+            if i == 0:
+                continue
+            line = torch.tensor([float(value) for j, value in enumerate(line) if j > 3 and j <= 3+num_of_downstream_heads]).unsqueeze(0)
+            dataset_values = torch.cat((dataset_values,torch.tensor(line)))
+    values = []
+    for i in range(12):
+        val_set = torch.tensor([value[i] for value in dataset_values])
+        val_set = val_set-torch.min(val_set)
+        values.append(val_set/torch.max(val_set))
     
+    prediction_values = []
+    for i in range(values[0].shape[0]):
+        prediction_values.append(torch.tensor([value[i] for value in values]))
+
+    prediction_values = torch.cat(prediction_values,dim=0).to(device)
+    prediction_values = prediction_values.view(-1,12)
+
+    model_downstream.eval()
+
+    mat_sizes = torch.stack(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_64/matrix_sizes.pt"))
+
+    SSIM = SSIM(data_range=1)
+    PSNR = PSNR(data_range=1)
+    
+    reconstruction_losses, downstream_prediction_losses, ssims, psnrs, true_values, predicted_values = get_inf_values(model_downstream, validation_loader)
+
+    out_path.mkdir(parents=False, exist_ok=True)
+    torch.save(reconstruction_losses,out_path / "recons_loss.pt")
+    torch.save(downstream_prediction_losses,out_path / "downstream_loss.pt")
+    torch.save(ssims,out_path / "ssim.pt")
+    torch.save(psnrs,out_path / "psnr.pt")
+    torch.save(true_values,out_path / "true_vals.pt")
+    torch.save(predicted_values,out_path / "predicted_vals.pt")

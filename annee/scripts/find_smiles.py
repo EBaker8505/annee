@@ -5,21 +5,34 @@ from rdkit.Chem import Draw
 import csv
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
-DIPOLEPATH = "/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/scripts/dipole/dipole_moments.pt"
-SDFPATH = '/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/qm9_molnet/gdb9.sdf'  # name the path of the SDF file 
+# SDFPATH = "/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/qm9_molnet/gdb9.sdf"  # name the path of the SDF file 
 
-dipoles = torch.load(DIPOLEPATH)
-supply = Chem.SDMolSupplier(SDFPATH)
-total = 0
-with open('dipoles.csv', 'w', newline='') as csvfile:
+# supply = Chem.SDMolSupplier(SDFPATH)
+# with open('SMILES.csv', 'w', newline='') as csvfile:
+#     writer = csv.writer(csvfile,delimiter=',')
+#     for i, molecule in enumerate(supply):
+#         if molecule != None:
+#             SMILES = rdMolStandardize.StandardizeSmiles(Chem.MolToSmiles(molecule))
+#             writer.writerow([SMILES])
+
+with open("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/SMILES.csv", "r") as csvfile:
+    SMILES = []
+    reader = csv.reader(csvfile, delimiter= ",",quotechar='"')
+    for line in reader:
+        SMILES.append(line[0])
+
+smiles_with_solu = []
+indices = []
+with open("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/curated-solubility-dataset.csv","r") as csvfile:
+    reader = csv.reader(csvfile, delimiter= ",",quotechar='"')
+    for line in reader:
+        if line[4] in SMILES:
+            smiles_with_solu.append([line[4],line[5]])
+            indices.append(SMILES.index(line[4]))
+
+with open("solubilities.csv", "w") as csvfile:
     writer = csv.writer(csvfile,delimiter=',')
-    for i, molecule in enumerate(supply):
-        if i == 422:
-            img = Draw.MolToImage(molecule)
-            img.save("Molecule.png")
-            print(rdMolStandardize.StandardizeSmiles(Chem.MolToSmiles(molecule)))
-            e = d
-        # if molecule != None:
-        #     SMILES = rdMolStandardize.StandardizeSmiles(Chem.MolToSmiles(molecule))
-        #     DIPOLE = dipoles[i]
-        #     writer.writerow([SMILES] + [str(DIPOLE)])
+    for entry in smiles_with_solu:
+        writer.writerow(entry)
+
+torch.save(indices,"solubility_indices.pt")
