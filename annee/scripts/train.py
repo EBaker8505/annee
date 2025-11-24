@@ -19,7 +19,7 @@ from torch.nn import functional as f
 import torch
 from torch.utils.data import Subset
 from torch.utils.data import DataLoader
-from utils import pad_collate_fn_3d, get_padding_mask
+from utils import get_padding_mask
 
 def CreateDataLoader(dataset,batch_size):
     loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=4,prefetch_factor=6,collate_fn=pad_collate_fn_3d)
@@ -87,7 +87,7 @@ if __name__ == "__main__":
     parser.add_argument("--model_path",
                         type=Path,
                         help="Location of the folder containing config.yaml and model.pt (if first run then model.pt will be created)",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-FormRaw"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-FormKernel16"))
     parser.add_argument("--name",
                         type=str,
                         help="Name of WANDB run",
@@ -124,6 +124,36 @@ if __name__ == "__main__":
     pool_method = config['model']['pool_method']
     print("Train params: ", config['train'])
     print("Model params", config['model'])
+
+
+    #Define pad_collate_fn_3d based on the kernel size used by the model#
+    def pad_collate_fn_3d(batch):
+        """
+        Pads a list of 3D tensors (C, H, W) or (T, H, W)
+        to the maximum shape along each dimension in the batch.
+        """
+        # Determine max shape across batch
+        indices = [data[1] for data in batch]
+        tensors = [data[0] for data in batch]
+        max_shape = [max(sizes) for sizes in zip(*[x[0].shape for x in batch])]
+
+        pad_value = torch.min(tensors[0])
+        Cmax, Hmax, Wmax = max_shape
+
+        Cmax+= kernel_size-(Cmax % kernel_size)
+        Hmax+= kernel_size-(Hmax % kernel_size)
+        Wmax+= kernel_size-(Wmax % kernel_size)
+
+        padded_batch = []
+        for tensor in tensors:
+            C, H, W = tensor.shape
+            # pad format: (W_left, W_right, H_top, H_bottom, C_front, C_back)
+            pad_sizes = (0, Wmax - W, 0, Hmax - H, 0, Cmax - C)
+            padded = f.pad(tensor, pad_sizes, value=pad_value)
+            padded_batch.append(padded)
+
+        return torch.stack(padded_batch), indices
+
     #LOAD DATASETS#
     training_data = IndexedDataset(train_path,train_inds)
     validation_data = IndexedDataset(val_path,val_inds)

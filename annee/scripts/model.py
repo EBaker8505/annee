@@ -791,8 +791,8 @@ class ANNEEForm(nn.Module):
         if self.pool_method == "CLS":
             extra_token = torch.zeros(transformer_input.shape[0],1,transformer_input.shape[2]).to(self.device)
             transformer_input = torch.cat((extra_token,transformer_input),dim=1)
-            extra_key_pad = torch.zeros((transformer_input.shape[0],1,transformer_input.shape[2]),dtype=torch.bool).to(self.device)
-            extra_key_pad[:,:,:] = False
+            extra_key_pad = torch.zeros((transformer_input.shape[0],1),dtype=torch.bool).to(self.device)
+            extra_key_pad[:,:] = False
             key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
 
         transformer_output = self.transformer_blocks_in(transformer_input,key_padding_mask)
@@ -801,17 +801,15 @@ class ANNEEForm(nn.Module):
         """
         Decoding latent_vector to give us reconstruction loss
         """
-        if self.pool_method == "SUM":
-            latent_vector = torch.sum(torch.cat((mu,var),dim=2),dim=1)
-
-        if self.pool_method == "CLS":
-            latent_vector = torch.cat((mu,var),dim=2)[:,0,:]
-
         #2xBxNxlatent_dim+1
         reparam = self.reparameterize(mu, var)
         if self.pool_method == "CLS":
+            latent_vector = reparam[:,0,:]
             reparam = reparam[:,1:,:]
-            key_padding_mask = key_padding_mask[:,1:,:]
+            key_padding_mask = key_padding_mask[:,1:]
+
+        if self.pool_method == "SUM":
+            latent_vector = torch.sum(reparam,dim=1)
 
         #BxNxlatent_dim
         transformer_input = self.decoder_input(reparam)
@@ -888,6 +886,10 @@ class ANNEEForm(nn.Module):
         #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
         #magnitude#
         recons_loss =f.mse_loss(recons[~padding_mask.unsqueeze(1)], input[~padding_mask.unsqueeze(1)])
+        if self.pool_method == "CLS":
+            extra_key_pad = torch.zeros((mu.shape[0],1),dtype=torch.bool).to(self.device)
+            extra_key_pad[:,:] = False
+            key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
         kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var[~key_padding_mask] - mu[~key_padding_mask] ** 2 - log_var[~key_padding_mask].exp(), dim = 1), dim = 0)
         kld_loss = torch.mean(kld_loss)
         loss = recons_loss + self.kld_weight * kld_loss
@@ -897,22 +899,28 @@ class DownstreamPredictor(nn.Module):
     def __init__(self, ANNEE_Form,
                  hidden_dims = [256],
                  num_of_downstream_heads = 1,
-                 latent_dimension = 256,
+                 latent_dimension = 2048,
                  kld_weight = 1e-6,
-                 downstream_weight = 1):
+                 downstream_weight = 1,
+                 pool_method = "CLS",
+                 device = "cpu",):
         super(DownstreamPredictor, self).__init__()
 
         self.kld_weight = kld_weight
         self.downstream_weight = downstream_weight
+
+        self.pool_method = pool_method
+        self.device = device
+        self.latent_dimension = latent_dimension
 
         self.pretrained = ANNEE_Form
 
         layers = []
         for i, dim in enumerate(hidden_dims):
             if i == 0:
-                layers.append(nn.Sequential(nn.Linear(latent_dimension*2,dim), nn.BatchNorm1d(dim), nn.Sigmoid()))
+                layers.append(nn.Sequential(nn.Linear(latent_dimension,dim), nn.BatchNorm1d(dim), nn.Sigmoid(), nn.Dropout(p=0.1)))
                 continue
-            layers.append(nn.Sequential(nn.Linear(hidden_dims[i-1],dim), nn.BatchNorm1d(dim), nn.Sigmoid()))
+            layers.append(nn.Sequential(nn.Linear(hidden_dims[i-1],dim), nn.BatchNorm1d(dim), nn.Sigmoid(), nn.Dropout(p=0.1)))
         layers.append(nn.Sequential(nn.Linear(hidden_dims[-1],num_of_downstream_heads),nn.ReLU()))
         self.prediction_heads = nn.Sequential(*layers)
 
@@ -945,6 +953,10 @@ class DownstreamPredictor(nn.Module):
         key_padding_mask = args[7]
         #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
         #magnitude#
+        if self.pool_method == "CLS":
+            extra_key_pad = torch.zeros((mu.shape[0],1),dtype=torch.bool).to(self.device)
+            extra_key_pad[:,:] = False
+            key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
         recons_loss =f.l1_loss(recons[~padding_mask.unsqueeze(1)], input[~padding_mask.unsqueeze(1)])
         kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var[~key_padding_mask] - mu[~key_padding_mask] ** 2 - log_var[~key_padding_mask].exp(), dim = 1), dim = 0)
         kld_loss = torch.mean(kld_loss)
@@ -953,3 +965,52 @@ class DownstreamPredictor(nn.Module):
 
         loss = recons_loss + self.kld_weight * kld_loss + self.downstream_weight * downstream_loss
         return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach(), "Downstream_Loss" : downstream_loss.detach()}
+
+class PurePredictor(nn.Module):
+    """
+    Flexible MLP for predicting 12 molecular properties from fixed embeddings.
+    Allows variable number of layers, activation functions, dropout, and batch norm.
+    """
+    def __init__(
+        self,
+        input_dim: int,
+        hidden_dims: list,
+        activation = torch.nn.ReLU(),
+        dropout: float = 0.1,
+        batch_norm: bool = True,
+        output_dim: int = 12,
+    ):
+        super().__init__()
+        
+        self.activation = activation
+        self.dropout_p = dropout
+        self.batch_norm = batch_norm
+
+        # ----- Build layers -----
+        layers = []
+        prev_dim = input_dim
+
+        for h_dim in hidden_dims:
+            layers.append(nn.Linear(prev_dim, h_dim))
+
+            if batch_norm:
+                layers.append(nn.BatchNorm1d(h_dim))
+
+            layers.append(self.activation)
+
+            if dropout > 0:
+                layers.append(nn.Dropout(dropout))
+
+            prev_dim = h_dim
+
+        # Output layer (no activation)
+        layers.append(nn.Linear(prev_dim, output_dim))
+
+        self.model = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return self.model(x)
+    
+    def loss_function(self, pred, actual):
+        stds = torch.sum(torch.std(pred,dim=0))
+        return {"loss":f.l1_loss(pred,actual)-stds*0}

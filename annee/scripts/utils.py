@@ -6,7 +6,6 @@ def show_single_density(input_mat,out_string):
     input_mat = (torch.log(input_mat))
     input_mat = input_mat+torch.abs(torch.min(input_mat))
     input_mat = input_mat/torch.max(input_mat)
-    input_mat = add_gaussian_noise(input_mat,0.05)
     size = torch.sum(torch.abs(input_mat))
     plot_mat = (input_mat)/size.item()
     plot_mat = plot_mat.cpu().detach().numpy()
@@ -34,12 +33,11 @@ def visualise(input_mat,model,out_string,pool_model = True,key_padding_mask = No
     ##MODEL PROCESSING, GENERATES RECONSTRUCTION##
     #input_mat = chunk_tensor(input_mat,chunk_size,1)
     if pool_model:
-        output, input, mu, log_var, latent_vector = model.pretrained(input_mat,False,False)
+        output, input, mu, log_var, latent_vector = model.pretrained(input_mat,key_padding_mask,False,False)
     else:
         output, input, mu, log_var, latent_vector = model(input_mat,key_padding_mask,False,False,False)
-        print(mu)
-        print(log_var)
     print("Reconstruction MAE: ", f.l1_loss(output,input).item())
+    print("Reconstruction MSE: ", f.mse_loss(output,input).item())
     size = torch.sum(torch.abs(input))
     plot_mat = (input[0][0])/size.item()
     plot_mat = plot_mat.cpu().detach().numpy()
@@ -115,6 +113,8 @@ def visualise(input_mat,model,out_string,pool_model = True,key_padding_mask = No
     fig, ax = plot_density_projections(projected_density,None,[H,W,D])
 
     plt.savefig("figs/"+out_string+"/2DDifference.png")
+
+    plt.close()
 
 def compare_inf_values(input_list,model,true_values, index_list):
     predictions = []
@@ -236,6 +236,10 @@ def generate_random_molecules(model):
         print("Pass",flush=True)
         z = torch.randn(1,X*Y*Z,model.latent_dim) * 10
         z = model.decoder_input(z)
+        z = z.view(1,X,Y,Z,-1)
+        pos_enc = Summer(PositionalEncodingPermute3D(z.shape[1]))
+        z = pos_enc(z)
+        z = z.view(1,X*Y*Z,-1)
         z = model.transformer_blocks_out(z, None)
         output = model.patch_decode(z,[X,Y,Z])
         output = avg_pool(output,3)
@@ -389,36 +393,9 @@ def read_cube(cube_path):
     density = density.view(dims[0],dims[1],dims[2])
     return dims, unit_dims, atoms, density
 
-def pad_collate_fn_3d(batch):
-    """
-    Pads a list of 3D tensors (C, H, W) or (T, H, W)
-    to the maximum shape along each dimension in the batch.
-    """
-    # Determine max shape across batch
-    indices = [data[1] for data in batch]
-    tensors = [data[0] for data in batch]
-    max_shape = [max(sizes) for sizes in zip(*[x[0].shape for x in batch])]
-
-    pad_value = torch.min(tensors[0])
-    Cmax, Hmax, Wmax = max_shape
-
-    Cmax+= 6-(Cmax % 6)
-    Hmax+= 6-(Hmax % 6)
-    Wmax+= 6-(Wmax % 6)
-
-    padded_batch = []
-    for tensor in tensors:
-        C, H, W = tensor.shape
-        # pad format: (W_left, W_right, H_top, H_bottom, C_front, C_back)
-        pad_sizes = (0, Wmax - W, 0, Hmax - H, 0, Cmax - C)
-        padded = f.pad(tensor, pad_sizes, value=pad_value)
-        padded_batch.append(padded)
-
-    return torch.stack(padded_batch), indices
-
-def get_padding_mask(batch_shape, data_shapes, kernel_size):
+def get_padding_mask(batch_shape, data_shapes, kernel_size, utils_mode = False):
     B, H , W, D = batch_shape
-    if B == 1:
+    if B == 1 and utils_mode:
         H += -H % kernel_size
         W += -W % kernel_size
         D += -D % kernel_size
@@ -449,10 +426,9 @@ def get_padding_mask(batch_shape, data_shapes, kernel_size):
             valid_full_mask[:,shape[1]:,:] = True
             valid_full_mask[:,:,shape[2]:] = True
             masks.append(valid_full_mask)
-
         key_padding_mask = torch.stack(key_masks, dim=0)
         padding_mask = torch.stack(masks, dim=0)
-        return key_padding_mask, padding_mask
+    return key_padding_mask, padding_mask
 
 if __name__ == "__main__":
     from matplotlib import pyplot as plt
@@ -469,23 +445,31 @@ if __name__ == "__main__":
     import argparse
     from pathlib import Path
     from model import ANNEEForm, DownstreamPredictor
-    from dipole.dipole_model import DipoleNN
     import lz4.frame
     import pickle
     from scipy.misc import derivative
     from skimage import measure
     from torch.optim.lr_scheduler import ExponentialLR
-    from dataset import EDDataset
+    from dataset import IndexedDataset
     import bisect
     from torch import nn
     from torch.utils.data import DataLoader
-    from positional_encodings.torch_encodings import PositionalEncodingPermute1D, Summer
+    from positional_encodings.torch_encodings import PositionalEncodingPermute3D, Summer
     import csv
 
     #CONFIGURING MODEL PARAMETERS#
+    # config_downstream = yaml.safe_load(open("config.yaml"))
+
+    # hidden_dims = config_downstream['model']['hidden_dims']
+    # num_of_downstream_heads = config_downstream['model']['num_of_downstream_heads']
+    # pool_method = config_downstream['model']['pool_method']
+    # config_path = config_downstream['model']['absolute_path_to_original_model']
+
+    config_path = "config.yaml"
+    pool_method = "CLS"
+
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    config = yaml.safe_load(open("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-Form12/config.yaml"))
-    config_downstream = yaml.safe_load(open("config.yaml"))
+    config = yaml.safe_load(open(config_path))
     token_dimension = config['model']['token_dimension']
     num_transformer_blocks = config['model']['num_transformer_blocks']
     num_transformer_heads = config['model']['num_transformer_heads']
@@ -494,47 +478,53 @@ if __name__ == "__main__":
     kernel_size = config['model']['kernel_size']
     kernel_overlap = config['model']['kernel_overlap']
     latent_dim = config['model']['latent_dim']
-    kld_weight = float(config['model']['kld_weight'])
+
+    def pad_collate_fn_3d(batch):
+        """
+        Pads a list of 3D tensors (C, H, W) or (T, H, W)
+        to the maximum shape along each dimension in the batch.
+        """
+        # Determine max shape across batch
+        indices = [data[1] for data in batch]
+        tensors = [data[0] for data in batch]
+        max_shape = [max(sizes) for sizes in zip(*[x[0].shape for x in batch])]
+
+        pad_value = torch.min(tensors[0])
+        Cmax, Hmax, Wmax = max_shape
+
+        Cmax+= kernel_size-(Cmax % kernel_size)
+        Hmax+= kernel_size-(Hmax % kernel_size)
+        Wmax+= kernel_size-(Wmax % kernel_size)
+
+        padded_batch = []
+        for tensor in tensors:
+            C, H, W = tensor.shape
+            # pad format: (W_left, W_right, H_top, H_bottom, C_front, C_back)
+            pad_sizes = (0, Wmax - W, 0, Hmax - H, 0, Cmax - C)
+            padded = f.pad(tensor, pad_sizes, value=pad_value)
+            padded_batch.append(padded)
+
+        return torch.stack(padded_batch), indices
+
     # dims, unit_dims, atoms, h = read_cube("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/OMol25/mo_md_eqv2_mo_100042_1_1_5_881/orca.mo0a.cube")
-    model = ANNEEForm(latent_dim=latent_dim,kld_weight=kld_weight,num_transformer_blocks=num_transformer_blocks,kernel_overlap=kernel_overlap,
-    num_transformer_heads=num_transformer_heads,feed_forward_ratio=feed_forward_ratio,kernel_size=kernel_size,token_dimension=token_dimension,pool_method="SUM").to(device)
+    model = ANNEEForm(latent_dim=latent_dim,num_transformer_blocks=num_transformer_blocks,kernel_overlap=kernel_overlap,
+    num_transformer_heads=num_transformer_heads,feed_forward_ratio=feed_forward_ratio,kernel_size=kernel_size,token_dimension=token_dimension,pool_method=pool_method).to(device)
 
-    # if  1==2:
-    #     hidden_dims = config_downstream['model']['hidden_dims']
-    #     num_of_downstream_heads = config_downstream['model']['num_of_downstream_heads']
-    #     downstream_weight = config_downstream['model']['downstream_weight']
-    #     pool_method = config_downstream['model']['pool_method']
-    #     model = DownstreamPredictor(model,
-    #             hidden_dims = hidden_dims,
-    #             num_of_downstream_heads = num_of_downstream_heads,
-    #             latent_dimension = latent_dim,
-    #             kld_weight = kld_weight,
-    #             downstream_weight = downstream_weight).to(device)
+    # model = DownstreamPredictor(model,hidden_dims=hidden_dims,num_of_downstream_heads=num_of_downstream_heads,latent_dimension=latent_dim)
 
-
-    #     dataset_values = torch.zeros(0,num_of_downstream_heads)
-
-    #     with open("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/qm9_molnet/gdb9.sdf.csv", "r") as file:
-    #         reader = csv.reader(file)
-    #         for i,line in enumerate(reader):
-    #             if i == 0:
-    #                 continue
-    #             line = torch.tensor([float(value) for j, value in enumerate(line) if j > 3 and j == 8]).unsqueeze(0)
-    #             dataset_values = torch.cat((dataset_values,torch.tensor(line)))
-
-    model.load_state_dict(torch.load("model.pt", weights_only=True,map_location=device))
+    model.load_state_dict(torch.load("model.pt",weights_only=True,map_location="cpu"))
 
     model.eval()
 
-    data = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_raw/val_data/validationmats1.pt")[500].unsqueeze(0)
-    data = torch.abs(data)
-    data = f.interpolate(data.unsqueeze(0),scale_factor=(1.5,1.5,1.5)).squeeze(0)
-    # indices = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_raw/val_inds/validationmatinds3.pt")[0:500]
-    # # show_single_density(data.squeeze(0),"PDBExample.png")
-    key_padding_mask, _ = get_padding_mask(data.shape,"",6)
-    visualise(data,model,"Val1.500-LargeSize",pool_model=False,key_padding_mask=key_padding_mask)
-    # compare_inf_values(data,model,dataset_values,indices)
-    # generate_random_molecules(model)
+    names = ["Val0.100","Val1.500","Val2.5","Val3.40"]
+    validation_data = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_raw/visualisation_data/visualisation_data.pt")
+    validation_inds = torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_raw/visualisation_inds/visualisationinds.pt")
+    matrix_sizes = torch.stack(torch.load("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_64/matrix_sizes.pt"))
 
-    # generate_latent_vectors(model,Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_64/train_data"),
-    # Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_64/train_inds"),"LatentVectorsTrain.pt")
+    # for i, data in enumerate(validation_data):
+    #     indices = validation_inds[i]
+    #     data = torch.abs(data).unsqueeze(0)
+    #     key_padding_mask, padding_mask = get_padding_mask(data.shape,matrix_sizes[indices],kernel_size,True)
+    #     visualise(data,model,names[i],pool_model=False,key_padding_mask=key_padding_mask)
+
+    generate_random_molecules(model)

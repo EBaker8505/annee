@@ -19,7 +19,7 @@ from torch.nn import functional as f
 import torch
 from torch.utils.data import Subset
 from torch.utils.data import DataLoader
-from utils import get_padding_mask, pad_collate_fn_3d
+from utils import get_padding_mask
 
 def CreateDataLoader(dataset,batch_size):
     loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=4,prefetch_factor=6,collate_fn=pad_collate_fn_3d)
@@ -57,6 +57,8 @@ def train_one_epoch(epoch,step_total):
             data = data+torch.abs(torch.min(data))
             data = data/(torch.max(torch.abs(data))) 
             output, input, mu, log_var, predictions = model_downstream(data,key_padding_mask)
+            if predictions == None:
+                continue
             # Compute the loss and its gradients - Here we compute loss based on unrotated sample as 
             # this will ideally yield a rotationally invariant latent space
             loss_out = model_downstream.loss_function(output, input, mu, log_var, pred_vals, predictions, padding_mask, key_padding_mask)
@@ -87,11 +89,11 @@ if __name__ == "__main__":
     parser.add_argument("--model_path",
                         type=Path,
                         help="Location of the folder containing config.yaml and model.pt from the pretrained ANNEE-Former",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-FormRaw"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-FormKernel12"))
     parser.add_argument("--downstream_path",
                         type=Path,
                         help="Location of the folder containing config.yaml and model.pt from the new downstream model (if the first run then model.pt will be created in the folder)",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Downstream_SUM_full"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Kernel_12_CLS_highdownstream"))
     parser.add_argument("--values_path",
                         type=Path,
                         help="Location of the values that are to be predicted by the model. The values should be provided using the same indexing as the val_inds and train_inds",
@@ -132,6 +134,7 @@ if __name__ == "__main__":
     hidden_dims = config_downstream['model']['hidden_dims']
     num_of_downstream_heads = config_downstream['model']['num_of_downstream_heads']
     pool_method = config_downstream['model']['pool_method']
+    number_of_pooled_tokens = config_downstream['model']['number_of_pooled_tokens']
 
     token_dimension = config['model']['token_dimension']
     num_transformer_blocks = config['model']['num_transformer_blocks']
@@ -141,9 +144,38 @@ if __name__ == "__main__":
     kernel_size = config['model']['kernel_size']
     kernel_overlap = config['model']['kernel_overlap']
     latent_dim = config['model']['latent_dim']
-    pool_method = config['model']['pool_method']
-    print("Train params: ", config['train'])
+    print("Train params: ", config_downstream['train'])
+    print("Model Downstream params: ", config_downstream['model'])
     print("Model params", config['model'])
+    
+    #Define pad_collate_fn_3d based on the kernel size used by the model#
+    def pad_collate_fn_3d(batch):
+        """
+        Pads a list of 3D tensors (C, H, W) or (T, H, W)
+        to the maximum shape along each dimension in the batch.
+        """
+        # Determine max shape across batch
+        indices = [data[1] for data in batch]
+        tensors = [data[0] for data in batch]
+        max_shape = [max(sizes) for sizes in zip(*[x[0].shape for x in batch])]
+
+        pad_value = torch.min(tensors[0])
+        Cmax, Hmax, Wmax = max_shape
+
+        Cmax+= kernel_size-(Cmax % kernel_size)
+        Hmax+= kernel_size-(Hmax % kernel_size)
+        Wmax+= kernel_size-(Wmax % kernel_size)
+
+        padded_batch = []
+        for tensor in tensors:
+            C, H, W = tensor.shape
+            # pad format: (W_left, W_right, H_top, H_bottom, C_front, C_back)
+            pad_sizes = (0, Wmax - W, 0, Hmax - H, 0, Cmax - C)
+            padded = f.pad(tensor, pad_sizes, value=pad_value)
+            padded_batch.append(padded)
+
+        return torch.stack(padded_batch), indices
+
     #LOAD DATASETS#
     training_data = IndexedDataset(train_path,train_inds)
     validation_data = IndexedDataset(val_path,val_inds)
@@ -159,7 +191,9 @@ if __name__ == "__main__":
                  num_of_downstream_heads = num_of_downstream_heads,
                  latent_dimension = latent_dim,
                  kld_weight = kld_weight,
-                 downstream_weight = downstream_weight).to(device)
+                 downstream_weight = downstream_weight,
+                 pool_method = pool_method,
+                 device = device).to(device)
     if check_path.exists():
         model.load_state_dict(torch.load(check_path, weights_only=True))
         print("Loaded model from checkpoint (FORMER)")
@@ -238,6 +272,8 @@ if __name__ == "__main__":
                     vdata = vdata/(torch.max(torch.abs(vdata)))
                     vpred_vals = prediction_values[vindices]
                     voutput, vinput, vmu, vlog_var, vpredictions = model_downstream(vdata,vkey_padding_mask)
+                    if vpredictions == None:
+                        break
 
                 # Compute the loss and its gradients
                     vloss = model_downstream.loss_function(voutput, vinput, vmu, vlog_var, vpred_vals, vpredictions, vpadding_mask, vkey_padding_mask)
