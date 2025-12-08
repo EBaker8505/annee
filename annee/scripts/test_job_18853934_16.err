@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "/rds/project/rds-rkVIP0ZCj0k/ellis/annee/annee/scripts/quantum.py", line 10, in <module>
+    import psi4
+  File "/rds/project/rds-rkVIP0ZCj0k/ellis/envs/fairchem/lib/python3.12/site-packages/psi4/__init__.py", line 79, in <module>
+    raise Exception("Passed in scratch is not a directory (%s)." % envvar_scratch)
+Exception: Passed in scratch is not a directory (/rds/project/rds-LhjZoPz1e9s/hilbert/ellis/QM9-DFT/tmps0/16/tmp).

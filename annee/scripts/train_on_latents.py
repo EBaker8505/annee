@@ -36,7 +36,7 @@ def pad_collate_fn(batch):
     return torch.stack(padded_batch), indices
 
 def CreateDataLoader(dataset,batch_size):
-    loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=1,prefetch_factor=6,collate_fn=pad_collate_fn)
+    loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=4,prefetch_factor=6,collate_fn=pad_collate_fn)
     return loader
 
 def train_one_epoch(epoch,step_total):
@@ -45,6 +45,8 @@ def train_one_epoch(epoch,step_total):
         # Here, we use enumerate(training_loader) instead of
         # iter(training_loader) so that we can track the batch
         # index and do some intra-epoch reporting
+    predicted_vals = []
+    true_vals = []
     for i, indexed_data in enumerate(training_loader):
         step_total+=1
         data = indexed_data[0].to(device)
@@ -62,6 +64,8 @@ def train_one_epoch(epoch,step_total):
             # if step_total % 20 == 0:
             #     print(predictions[0:10])
             #     print(pred_vals[0:10])
+            predicted_vals.append(predictions.detach())
+            true_vals.append(pred_vals.detach())
         loss = loss_out['loss']
         loss.backward()
         wandb.log({"Loss":loss})
@@ -72,6 +76,8 @@ def train_one_epoch(epoch,step_total):
         if i % 100 == 0:
             last_loss = running_loss / 100 # loss per batch
             running_loss = 0.
+            torch.save(predicted_vals,model_path / "inference/predicted_vals_train.pt")
+            torch.save(true_vals,model_path / "inference/true_vals_train.pt")
     scheduler.step()
     return last_loss, step_total
 
@@ -80,11 +86,11 @@ if __name__ == "__main__":
     parser.add_argument("--data_path",
                         type=Path,
                         help="Path to the data folder with val_data, val_inds, train_data and train_inds inside.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-FormKernel12/non_pooled_vectors"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-FormKernel12/latent_vectors"))
     parser.add_argument("--model_path",
                         type=Path,
                         help="Location of the folder containing config.yaml and model.pt from the new downstream model (if the first run then model.pt will be created in the folder)",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Kernel_12_nopool"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/OnlyOnLatents"))
     parser.add_argument("--values_path",
                         type=Path,
                         help="Location of the values that are to be predicted by the model. The values should be provided using the same indexing as the val_inds and train_inds",
@@ -144,7 +150,7 @@ if __name__ == "__main__":
             line = torch.tensor([float(value) for j, value in enumerate(line) if j > 3 and j <= 3+num_of_downstream_heads]).unsqueeze(0)
             dataset_values = torch.cat((dataset_values,torch.tensor(line)))
     values = []
-    for i in range(12):
+    for i in range(num_of_downstream_heads):
         val_set = torch.tensor([value[i] for value in dataset_values])
         val_set = val_set-torch.min(val_set)
         values.append(val_set/torch.max(val_set))
@@ -154,7 +160,7 @@ if __name__ == "__main__":
         prediction_values.append(torch.tensor([value[i] for value in values]))
 
     prediction_values = torch.cat(prediction_values,dim=0).to(device)
-    prediction_values = prediction_values.view(-1,12)
+    prediction_values = prediction_values.view(-1,num_of_downstream_heads)
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
     scheduler = ExponentialLR(optimizer,gamma=gamma)

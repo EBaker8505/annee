@@ -1012,5 +1012,4 @@ class PurePredictor(nn.Module):
         return self.model(x)
     
     def loss_function(self, pred, actual):
-        stds = torch.sum(torch.std(pred,dim=0))
-        return {"loss":f.l1_loss(pred,actual)-stds*0}
+        return {"loss":f.l1_loss(pred,actual)}

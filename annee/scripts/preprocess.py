@@ -1,119 +1,215 @@
 import torch
 from pathlib import Path
 import argparse
-from lmdbdataset import LmdbDataset
 import json
-import math
-from torch.nn import functional as f
+import numpy as np
+from multiprocessing import Pool
+from natsort import natsorted
 
+def read_cube(filename):
+    """
+    Read a Gaussian cube file.
+    Returns:
+        atoms: list of (Z, [x,y,z]) with coordinates in Bohr
+        origin: array(3)
+        nx, ny, nz
+        ax, ay, az: grid step vectors (each shape (3,))
+        rho: density array shape (nx,ny,nz)
+    """
+    with open(filename, "r") as f:
+        f.readline()  # title
+        f.readline()  # comment
+
+        # Number of atoms, origin
+        parts = f.readline().split()
+        natoms = int(parts[0])
+        origin = np.array(list(map(float, parts[1:4])))
+
+        # Grid info
+        def read_vec():
+            p = f.readline().split()
+            n = int(p[0])
+            v = np.array(list(map(float, p[1:4])))
+            return n, v
+
+        nx, ax = read_vec()
+        ny, ay = read_vec()
+        nz, az = read_vec()
+
+        # Atoms
+        atoms = []
+        for _ in range(natoms):
+            Z, _, x, y, z = f.readline().split()
+            atoms.append((int(Z), np.array([float(x), float(y), float(z)])))
+        # Density values
+        values = []
+        for line in f:
+            values.extend(line.split())
+        rho = np.array(list(map(float, values))).reshape((nx, ny, nz))
+
+    return atoms, origin, nx, ny, nz, ax, ay, az, rho
+
+def compute_dipole(atoms, origin, nx, ny, nz, ax, ay, az, rho):
+    # Convert to numpy arrays
+    ax = np.array(ax)
+    ay = np.array(ay)
+    az = np.array(az)
+
+    # --- Compute center of nuclear charge (CNC) ---
+    Z_total = sum(Z for Z, _ in atoms)
+    R_CNC = sum(Z * R for Z, R in atoms) / Z_total
+
+    nuc_dip = sum(Z * (R - R_CNC) for Z, R in atoms)
+    nuc_dip = np.array(nuc_dip)
+
+    # numeric magnitude
+    nuc_dip_norm = np.linalg.norm(nuc_dip)
+
+    # --- Build grid coordinates ---
+    xs = origin[0] + np.arange(nx)[:, None, None] * ax[0] + \
+         np.arange(ny)[None, :, None] * ay[0] + \
+         np.arange(nz)[None, None, :] * az[0]
+
+    ys = origin[1] + np.arange(nx)[:, None, None] * ax[1] + \
+         np.arange(ny)[None, :, None] * ay[1] + \
+         np.arange(nz)[None, None, :] * az[1]
+
+    zs = origin[2] + np.arange(nx)[:, None, None] * ax[2] + \
+         np.arange(ny)[None, :, None] * ay[2] + \
+         np.arange(nz)[None, None, :] * az[2]
+
+    # Volume element
+    dV = abs(np.linalg.det(np.column_stack([ax, ay, az])))
+
+
+
+    # Position vectors relative to center of nuclear charge
+    Rx = xs - R_CNC[0]
+    Ry = ys - R_CNC[1]
+    Rz = zs - R_CNC[2]
+
+    # μ = - ∫ r ρ(r) dV
+    mu_x = -np.sum(Rx * rho) * dV
+    mu_y = -np.sum(Ry * rho) * dV
+    mu_z = -np.sum(Rz * rho) * dV
+
+    Ne = np.sum(rho)*dV
+
+    # Convert to Debye
+    mu = np.array([mu_x, mu_y, mu_z]) * DEBYE
+    mu_tot = np.linalg.norm(mu)
+
+    return mu, mu_tot, R_CNC, Ne
+
+#/home/eb883/rds/rds-nov2025-LhjZoPz1e9s/hilbert/ellis/QM9-DFT
+#/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/folder
 parser = argparse.ArgumentParser()
 
 parser.add_argument("--data_path",
                     type=Path,
                     help="Path to the data folder.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/qm9"))
-parser.add_argument("--splits_path",
+                    default=Path("/home/eb883/rds/rds-nov2025-LhjZoPz1e9s/hilbert/ellis/QM9-DFT"))
+parser.add_argument("--splits_folder",
                     type=Path,
                     help="Path to datasplits json file.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/datasplits.json"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/datasplits10"))
 parser.add_argument("--out_path",
                     type=Path,
                     help="Location of where to store large data files.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/Matrices_raw"))
+                    default=Path("/home/eb883/rds/rds-nov2025-LhjZoPz1e9s/hilbert/ellis/tensors"))
 args: argparse.Namespace = parser.parse_args()
 data_path = args.data_path
-splits_path = args.splits_path
+splits_folder = args.splits_folder
 out_path = args.out_path
 train_no = 0
 test_no = 0
 validation_no = 0
+DEBYE = 2.541746
 
-index = 0
-json_file = open(splits_path, "r")
-splits_file = json.load(json_file)
-train_splits = splits_file['train']
-test_splits = splits_file['test']
-validation_splits = splits_file['validation']
-test_list = []
-train_list = []
-validation_list = []
-test_indices = []
-train_indices = []
-validation_indices = []
-
-size_list = []
-def make3DTensor(chg_data,grid_size):
-    tensor = chg_data.view(grid_size[0],grid_size[1],grid_size[2])
-    pad_dims = [0,0,0,0,0,0]
-    dims = torch.tensor(tensor.size())
-    max_dim = torch.max(dims).item()
-    tensor = torch.abs(tensor)
-    value = torch.min(tensor)/2
-    for i, dim in enumerate(dims):
-        if dim < max_dim:
-            pad_dims[2*i] = math.ceil((max_dim-dim)/2)
-            pad_dims[2*i+1] = math.floor((max_dim-dim)/2)
-            pad_dims.reverse()
-    ret_tensor = f.pad(tensor, tuple(pad_dims), mode='constant', value=value.item())
-    tensor.unsqueeze_(0)
-    tensor.unsqueeze_(0)
-    ret_tensor = f.interpolate(tensor, (64,64,64), mode="trilinear")[0][0]
-    return ret_tensor
-
-def make3DTensor_size_consistent(chg_data,grid_size):
-    tensor = chg_data.view(grid_size[0],grid_size[1],grid_size[2])
-    print(tensor.shape)
-    return tensor
-
-def CalculateOnLmdb(lmdb_dir,index):
-    return index
+def compute_on_tensors(pool_index):
+    index = 0
+    string_to_append = "datasplits"+str(pool_index)+".json"
+    splits_path = splits_folder / string_to_append
+    json_file = open(splits_path, "r")
+    splits_file = json.load(json_file)
+    train_splits = splits_file['train']
+    test_splits = splits_file['test']
+    validation_splits = splits_file['validation']
+    test_list = []
+    train_list = []
+    validation_list = []
+    test_indices = []
+    train_indices = []
+    validation_indices = []
+    atoms_total = []
+    dipoles_total = []
+    list_of_dirs = list(sorted(data_path.iterdir()))
+    list_of_dirs = natsorted(list_of_dirs,key=lambda p:p.name)[0:10000]
+    for i, dir in enumerate(natsorted(list_of_dirs,key=lambda p:p.name)):
+        if not (i in train_splits or i in test_splits or i in validation_splits):
+            continue
+        else:
+            print(i)
+            for file in dir.iterdir():
+                if file.name == "Dt.cube":
+                    cube_file = file
+                    break
+            atoms, origin, nx, ny, nz, ax, ay, az, rho = read_cube(cube_file)
+            write_mat = torch.tensor(rho).half()
+            if i in test_splits:
+                test_list.append(write_mat)
+                test_indices.append(i)
+                if len(test_list) > 6000:
+                    add_string = "testmats"+str(test_no)+".pt"
+                    torch.save(test_list,out_path / add_string)
+                    add_string = "testmatsinds"+str(test_no)+".pt"
+                    torch.save(test_indices,out_path / add_string)
+                    test_list = []
+                    test_indices = []
+                    test_no += 1
+            if i in train_splits:
+                train_list.append(write_mat)
+                train_indices.append(i)
+                if len(train_list) > 6000:
+                    add_string = "trainmats"+str(train_no)+".pt"
+                    torch.save(train_list,out_path / add_string)
+                    add_string = "trainmatsinds"+str(train_no)+".pt"
+                    torch.save(train_indices,out_path / add_string)
+                    train_list = []
+                    train_indices = []
+                    train_no += 1
+            if i in validation_splits:
+                validation_list.append(write_mat)
+                validation_indices.append(i)
+                if len(validation_list) > 6000:
+                    add_string = "validationmats"+str(validation_no)+".pt"
+                    torch.save(validation_list,out_path / add_string)
+                    add_string = "validationmatinds"+str(validation_no)+".pt"
+                    torch.save(validation_indices,out_path / add_string)
+                    validation_list = []
+                    validation_indices = []
+                    validation_no += 1
+        index += 1
+        if index % 10 == 0:
+            save_path = out_path / "testmats"
+            torch.save(test_list,out_path / str("testmat"+str(pool_index)+".pt"))
+            save_path = out_path / "testinds"
+            torch.save(test_indices,out_path / str("testinds"+str(pool_index)+".pt"))
+            save_path = out_path / "trainmats"
+            torch.save(train_list,out_path / str("trainmats"+str(pool_index)+".pt"))
+            save_path = out_path / "traininds"
+            torch.save(train_indices,out_path / str("traininds"+str(pool_index)+".pt"))
+            save_path = out_path / "validationmats"
+            torch.save(validation_list,out_path / str("validationmats"+str(pool_index)+".pt"))
+            save_path = out_path / "validationinds"
+            torch.save(validation_indices,out_path / str("validationinds"+str(pool_index)+".pt"))
+    torch.save(test_list,out_path / str("testmat"+str(pool_index)+".pt"))
+    torch.save(test_indices,out_path / str("testinds"+str(pool_index)+".pt"))
+    torch.save(train_list,out_path / str("trainmats"+str(pool_index)+".pt"))
+    torch.save(train_indices,out_path / str("traininds"+str(pool_index)+".pt"))
+    torch.save(validation_list,out_path / str("validationmats"+str(pool_index)+".pt"))
+    torch.save(validation_indices,out_path / str("validationinds"+str(pool_index)+".pt"))
 
 if __name__ == "__main__":
-    for lmdb_dir in sorted(data_path.iterdir()):
-        if (lmdb_dir.name).split(".")[-1] == "lmdb":
-            print(index, flush=True)
-            dataset = LmdbDataset(lmdb_dir)   
-            for data in dataset:
-                size_list.append(data.grid_size[0])
-                write_mat = make3DTensor_size_consistent(data.chg_labels, data.grid_size[0])
-                if index in test_splits:
-                    test_list.append(write_mat)
-                    test_indices.append(index)
-                    if len(test_list) > 6000:
-                        add_string = "testmats"+str(test_no)+".pt"
-                        torch.save(test_list,out_path / add_string)
-                        add_string = "testmatsinds"+str(test_no)+".pt"
-                        torch.save(test_indices,out_path / add_string)
-                        test_list = []
-                        test_indices = []
-                        test_no += 1
-                if index in train_splits:
-                    train_list.append(write_mat)
-                    train_indices.append(index)
-                    if len(train_list) > 6000:
-                        add_string = "trainmats"+str(train_no)+".pt"
-                        torch.save(train_list,out_path / add_string)
-                        add_string = "trainmatsinds"+str(train_no)+".pt"
-                        torch.save(train_indices,out_path / add_string)
-                        train_list = []
-                        train_indices = []
-                        train_no += 1
-                if index in validation_splits:
-                    validation_list.append(write_mat)
-                    validation_indices.append(index)
-                    if len(validation_list) > 6000:
-                        add_string = "validationmats"+str(validation_no)+".pt"
-                        torch.save(validation_list,out_path / add_string)
-                        add_string = "validationmatinds"+str(validation_no)+".pt"
-                        torch.save(validation_indices,out_path / add_string)
-                        validation_list = []
-                        validation_indices = []
-                        validation_no += 1
-                index += 1
-    # torch.save(size_list, out_path)
-    torch.save(test_list,out_path / "testmatsfinal.pt")
-    torch.save(test_indices,out_path / "testindsfinal.pt")
-    torch.save(train_list,out_path / "trainmatsfinal.pt")
-    torch.save(train_indices,out_path / "trainmatindsfinal.pt")
-    torch.save(validation_list,out_path / "validationmatsfinal.pt")
-    torch.save(validation_indices,out_path / "validationmatindsfinal.pt")
+    with Pool(50) as p:
+        p.map(compute_on_tensors, range(50))

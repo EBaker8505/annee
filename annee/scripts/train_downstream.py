@@ -31,6 +31,8 @@ def train_one_epoch(epoch,step_total):
         # Here, we use enumerate(training_loader) instead of
         # iter(training_loader) so that we can track the batch
         # index and do some intra-epoch reporting
+    predicted_vals = []
+    true_vals = []
     for i, indexed_data in enumerate(training_loader):
         step_total+=1
         model_downstream.kld_weight = kld_weight*((step_total/warmup_time)**2)/(1+(step_total/warmup_time)**2)
@@ -57,11 +59,11 @@ def train_one_epoch(epoch,step_total):
             data = data+torch.abs(torch.min(data))
             data = data/(torch.max(torch.abs(data))) 
             output, input, mu, log_var, predictions = model_downstream(data,key_padding_mask)
-            if predictions == None:
-                continue
             # Compute the loss and its gradients - Here we compute loss based on unrotated sample as 
             # this will ideally yield a rotationally invariant latent space
             loss_out = model_downstream.loss_function(output, input, mu, log_var, pred_vals, predictions, padding_mask, key_padding_mask)
+            predicted_vals.append(predictions.detach())
+            true_vals.append(pred_vals.detach())
             # if step_total % 20 == 0:
             #     print(predictions[0:10])
             #     print(pred_vals[0:10])
@@ -76,6 +78,8 @@ def train_one_epoch(epoch,step_total):
         if i % 1000 == 0:
             last_loss = running_loss / 1000 # loss per batch
             print('  batch {} loss: {}'.format(i + 1, last_loss))
+            torch.save(predicted_vals,downstream_path / "inference/predicted_vals_train.pt")
+            torch.save(true_vals,downstream_path / "inference/true_vals_train.pt")
             running_loss = 0.
     scheduler.step()
     return last_loss, step_total
@@ -228,7 +232,7 @@ if __name__ == "__main__":
     prediction_values = torch.cat(prediction_values,dim=0).to(device)
     prediction_values = prediction_values.view(-1,12)
 
-    optimizer = torch.optim.Adam(model_downstream.parameters(), lr=lr)
+    optimizer = torch.optim.AdamW(model_downstream.parameters(), lr=lr)
     scheduler = ExponentialLR(optimizer,gamma=gamma)
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     epoch_number = 0
@@ -252,6 +256,8 @@ if __name__ == "__main__":
         # Set the model to evaluation mode, disabling dropout and umath.sing population
         # statistics for batch normalization.
         model_downstream.eval()
+        predicted_vals = []
+        true_vals = []
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad():
             for i, vindexed_data in enumerate(validation_loader):
@@ -272,9 +278,8 @@ if __name__ == "__main__":
                     vdata = vdata/(torch.max(torch.abs(vdata)))
                     vpred_vals = prediction_values[vindices]
                     voutput, vinput, vmu, vlog_var, vpredictions = model_downstream(vdata,vkey_padding_mask)
-                    if vpredictions == None:
-                        break
-
+                    predicted_vals.append(vpredictions.detach())
+                    true_vals.append(vpred_vals.detach())
                 # Compute the loss and its gradients
                     vloss = model_downstream.loss_function(voutput, vinput, vmu, vlog_var, vpred_vals, vpredictions, vpadding_mask, vkey_padding_mask)
 
@@ -293,6 +298,8 @@ if __name__ == "__main__":
         if avg_vloss < best_vloss and epoch_number != 0:
             best_vloss = avg_vloss
             torch.save(model_downstream.state_dict(), model_downstream_path)
+            torch.save(predicted_vals,downstream_path / "inference/predicted_vals.pt")
+            torch.save(true_vals,downstream_path / "inference/true_vals.pt")
             print(epoch_number, flush=True)
             print("SAVED", flush=True)
         epoch_number += 1

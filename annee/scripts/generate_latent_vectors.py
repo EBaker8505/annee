@@ -30,11 +30,16 @@ def generate_vectors(model, dataloader, max_i, out_string):
                 output, input, mu, log_var, latent_vector = model(data,key_padding_mask,False,False)
                 for mu_ind, latent_cand in enumerate(mu):
                     latent_vectors.append(latent_cand[~key_padding_mask[mu_ind]].detach().cpu())
-                latent_inds.append(indexed_data[1])
+                for index in indexed_data[1]:
+                    latent_inds.append(index)
             if i % 200 == 0:
                 print("Tensors Processed: "+str(i*16),flush=True)
-                torch.save(latent_vectors,out_path / out_string+"_vectors"+str(int(i/200))+".pt")
-                torch.save(latent_inds,out_path / out_string+"_inds"+str(int(i/200))+".pt")
+                save_string = out_string+"_vectors"+str(int(i/200))+".pt"
+                torch.save(latent_vectors,out_path / save_string)
+                save_string = out_string+"_inds"+str(int(i/200))+".pt"
+                torch.save(latent_inds,out_path / save_string)
+                latent_vectors = []
+                latent_inds = []
             if i == max_i:
                 break
             del data
