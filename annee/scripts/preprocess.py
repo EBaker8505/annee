@@ -155,7 +155,7 @@ def compute_on_tensors(pool_index):
                     cube_file = file
                     break
             atoms, origin, nx, ny, nz, ax, ay, az, rho = read_cube(cube_file)
-            write_mat = torch.tensor(rho).half()
+            write_mat = torch.tensor(rho,dtype=torch.float32)
             if i in test_splits:
                 test_list.append(write_mat)
                 test_indices.append(i)

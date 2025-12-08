@@ -510,8 +510,9 @@ if __name__ == "__main__":
 
         return torch.stack(padded_batch), indices
 
-    dims, unit_dims, atoms, h = read_cube("Dt.cube")
-    # h = torch.abs(torch.load("trainmatsfinal.pt")[5])
+    dims, unit_dims, atoms, h = read_cube("QM9-DFT/0/Dt.cube")
+    show_single_density(h, "fig_cube")
+    h = torch.abs(torch.load("tensors/trainmats0.pt")[0])
     show_single_density(h, "fig")
     # model = ANNEEForm(latent_dim=latent_dim,num_transformer_blocks=num_transformer_blocks,kernel_overlap=kernel_overlap,
     # num_transformer_heads=num_transformer_heads,feed_forward_ratio=feed_forward_ratio,kernel_size=kernel_size,token_dimension=token_dimension,pool_method=pool_method).to(device)
