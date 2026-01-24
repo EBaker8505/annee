@@ -109,32 +109,27 @@ parser.add_argument("--data_path",
                     type=Path,
                     help="Path to the data folder.",
                     default=Path("/home/eb883/rds/rds-nov2025-LhjZoPz1e9s/hilbert/ellis/QM9-DFT"))
-parser.add_argument("--splits_folder",
+parser.add_argument("--splits_path",
                     type=Path,
                     help="Path to datasplits json file.",
-                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/datasplits10"))
+                    default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/datasplits.json"))
 parser.add_argument("--out_path",
                     type=Path,
                     help="Location of where to store large data files.",
                     default=Path("/home/eb883/rds/rds-nov2025-LhjZoPz1e9s/hilbert/ellis/tensors"))
 args: argparse.Namespace = parser.parse_args()
 data_path = args.data_path
-splits_folder = args.splits_folder
+splits_path = args.splits_path
 out_path = args.out_path
 train_no = 0
 test_no = 0
 validation_no = 0
 DEBYE = 2.541746
 
-def compute_on_tensors(pool_index):
+def compute_on_tensors(list_of_dirs_and_pool_index):
     index = 0
-    string_to_append = "datasplits"+str(pool_index)+".json"
-    splits_path = splits_folder / string_to_append
-    json_file = open(splits_path, "r")
-    splits_file = json.load(json_file)
-    train_splits = splits_file['train']
-    test_splits = splits_file['test']
-    validation_splits = splits_file['validation']
+    list_of_dirs = list_of_dirs_and_pool_index[0]
+    pool_index = list_of_dirs_and_pool_index[1]
     test_list = []
     train_list = []
     validation_list = []
@@ -143,73 +138,98 @@ def compute_on_tensors(pool_index):
     validation_indices = []
     atoms_total = []
     dipoles_total = []
-    list_of_dirs = list(sorted(data_path.iterdir()))
-    list_of_dirs = natsorted(list_of_dirs,key=lambda p:p.name)[0:10000]
-    for i, dir in enumerate(natsorted(list_of_dirs,key=lambda p:p.name)):
+    for dir in enumerate(natsorted(list_of_dirs,key=lambda p:p.name)):
+        dir = dir[-1]
+        i = int(dir.name.split("/")[-1])
         if not (i in train_splits or i in test_splits or i in validation_splits):
             continue
         else:
-            print(i)
+            found = False
             for file in dir.iterdir():
                 if file.name == "Dt.cube":
                     cube_file = file
+                    found = True
                     break
-            atoms, origin, nx, ny, nz, ax, ay, az, rho = read_cube(cube_file)
-            write_mat = torch.tensor(rho,dtype=torch.float32)
-            if i in test_splits:
-                test_list.append(write_mat)
-                test_indices.append(i)
-                if len(test_list) > 6000:
-                    add_string = "testmats"+str(test_no)+".pt"
-                    torch.save(test_list,out_path / add_string)
-                    add_string = "testmatsinds"+str(test_no)+".pt"
-                    torch.save(test_indices,out_path / add_string)
-                    test_list = []
-                    test_indices = []
-                    test_no += 1
-            if i in train_splits:
-                train_list.append(write_mat)
-                train_indices.append(i)
-                if len(train_list) > 6000:
-                    add_string = "trainmats"+str(train_no)+".pt"
-                    torch.save(train_list,out_path / add_string)
-                    add_string = "trainmatsinds"+str(train_no)+".pt"
-                    torch.save(train_indices,out_path / add_string)
-                    train_list = []
-                    train_indices = []
-                    train_no += 1
-            if i in validation_splits:
-                validation_list.append(write_mat)
-                validation_indices.append(i)
-                if len(validation_list) > 6000:
-                    add_string = "validationmats"+str(validation_no)+".pt"
-                    torch.save(validation_list,out_path / add_string)
-                    add_string = "validationmatinds"+str(validation_no)+".pt"
-                    torch.save(validation_indices,out_path / add_string)
-                    validation_list = []
-                    validation_indices = []
-                    validation_no += 1
+            if found:
+                atoms, origin, nx, ny, nz, ax, ay, az, rho = read_cube(cube_file)
+                write_mat = torch.tensor(rho,dtype=torch.float32)
+                if i in test_splits:
+                    test_list.append(write_mat)
+                    test_indices.append(i)
+                    if len(test_list) > 6000:
+                        add_string = "testmats"+str(test_no)+".pt"
+                        torch.save(test_list,out_path / add_string)
+                        add_string = "testmatsinds"+str(test_no)+".pt"
+                        torch.save(test_indices,out_path / add_string)
+                        test_list = []
+                        test_indices = []
+                        test_no += 1
+                if i in train_splits:
+                    train_list.append(write_mat)
+                    train_indices.append(i)
+                    if len(train_list) > 6000:
+                        add_string = "trainmats"+str(train_no)+".pt"
+                        torch.save(train_list,out_path / add_string)
+                        add_string = "trainmatsinds"+str(train_no)+".pt"
+                        torch.save(train_indices,out_path / add_string)
+                        train_list = []
+                        train_indices = []
+                        train_no += 1
+                if i in validation_splits:
+                    validation_list.append(write_mat)
+                    validation_indices.append(i)
+                    if len(validation_list) > 6000:
+                        add_string = "validationmats"+str(validation_no)+".pt"
+                        torch.save(validation_list,out_path / add_string)
+                        add_string = "validationmatinds"+str(validation_no)+".pt"
+                        torch.save(validation_indices,out_path / add_string)
+                        validation_list = []
+                        validation_indices = []
+                        validation_no += 1
         index += 1
-        if index % 10 == 0:
-            save_path = out_path / "testmats"
-            torch.save(test_list,out_path / str("testmat"+str(pool_index)+".pt"))
-            save_path = out_path / "testinds"
-            torch.save(test_indices,out_path / str("testinds"+str(pool_index)+".pt"))
-            save_path = out_path / "trainmats"
-            torch.save(train_list,out_path / str("trainmats"+str(pool_index)+".pt"))
-            save_path = out_path / "traininds"
-            torch.save(train_indices,out_path / str("traininds"+str(pool_index)+".pt"))
-            save_path = out_path / "validationmats"
-            torch.save(validation_list,out_path / str("validationmats"+str(pool_index)+".pt"))
-            save_path = out_path / "validationinds"
-            torch.save(validation_indices,out_path / str("validationinds"+str(pool_index)+".pt"))
-    torch.save(test_list,out_path / str("testmat"+str(pool_index)+".pt"))
-    torch.save(test_indices,out_path / str("testinds"+str(pool_index)+".pt"))
-    torch.save(train_list,out_path / str("trainmats"+str(pool_index)+".pt"))
-    torch.save(train_indices,out_path / str("traininds"+str(pool_index)+".pt"))
-    torch.save(validation_list,out_path / str("validationmats"+str(pool_index)+".pt"))
-    torch.save(validation_indices,out_path / str("validationinds"+str(pool_index)+".pt"))
+    torch.save(test_list,test_mat_path / str("testmat"+str(pool_index)+".pt"))
+    torch.save(test_indices,test_ind_path / str("testinds"+str(pool_index)+".pt"))
+    torch.save(train_list,train_mat_path / str("trainmats"+str(pool_index)+".pt"))
+    torch.save(train_indices,train_ind_path / str("traininds"+str(pool_index)+".pt"))
+    torch.save(validation_list,val_mat_path / str("validationmats"+str(pool_index)+".pt"))
+    torch.save(validation_indices,val_ind_path / str("validationinds"+str(pool_index)+".pt"))
 
 if __name__ == "__main__":
-    with Pool(50) as p:
-        p.map(compute_on_tensors, range(50))
+    test_ind_path = out_path / "test_inds"
+    test_mat_path = out_path / "test_data"
+    val_ind_path = out_path / "val_inds"
+    val_mat_path = out_path / "val_data"
+    train_ind_path = out_path / "train_inds"
+    train_mat_path = out_path / "train_data"
+    json_file = open(splits_path, "r")
+    splits_file = json.load(json_file)
+    train_splits = splits_file['train']
+    test_splits = splits_file['test']
+    validation_splits = splits_file['validation']
+    global_list_of_dirs = list(sorted(data_path.iterdir()))
+    global_list_of_dirs = natsorted(global_list_of_dirs,key=lambda p:p.name)[0:-7]
+    for batch in range(0,100):
+        print("----------------------------------------"+str(batch)+"------------------------------------",flush=True)
+        mini_list_of_dirs = global_list_of_dirs[batch*1000:(batch+1)*1000]
+        list_of_dirs_and_index = []
+        for j in range(50):
+            list_of_dirs_and_index.append([mini_list_of_dirs[j*20:(j+1)*20],j])
+        with Pool(50) as p:
+            p.map(compute_on_tensors, list_of_dirs_and_index)
+
+        output_dirs = [train_mat_path,train_ind_path,test_mat_path,test_ind_path,val_mat_path,val_ind_path]
+        print("Collating Files...",flush=True)
+        for dir in output_dirs:
+            save_list = []
+            for k, file in enumerate(sorted(dir.iterdir())):
+                if len(file.name.split("full")) == 1:
+                    tensor_file = torch.load(file,weights_only=False)
+                    for val in tensor_file:
+                        save_list.append(val)
+            string_to_append = "full"+str(batch)+".pt"
+            save_dir = dir / string_to_append
+            torch.save(save_list,save_dir)
+
+
+
+    

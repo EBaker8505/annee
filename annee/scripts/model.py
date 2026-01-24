@@ -52,34 +52,34 @@ class LogVAE(nn.Module):
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 64!! ##
         modules.append(nn.Sequential(
             nn.Conv3d(in_channels, out_channels=hidden_dims[0],kernel_size= 6, stride= 1),
-            nn.BatchNorm3d(hidden_dims[0]),
+            nn.GroupNorm(1, hidden_dims[0]),
             self.activation_function))
         #^ OUTPUT Bxh[0]x59x59x59
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 5, stride= 1),
-            nn.BatchNorm3d(hidden_dims[1]),
+            nn.GroupNorm(1, hidden_dims[1]),
             self.activation_function))
         #^ OUTPUT Bxh[1]x55x55x55
         self.enc1 = nn.Sequential(*modules)
         modules = []
         self.pool1 = nn.Sequential(
             nn.Conv3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 4, stride=3),
-            nn.BatchNorm3d(hidden_dims[2]),
+            nn.GroupNorm(1, hidden_dims[2]),
             self.activation_function)
         #^ OUTPUT Bxh[1]x18x18x18
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 5, stride= 1),
-            nn.BatchNorm3d(hidden_dims[3]),
+            nn.GroupNorm(1, hidden_dims[3]),
             self.activation_function))
         #^ OUTPUT Bxh[2]x14x14x14
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 5, stride= 1),
-            nn.BatchNorm3d(hidden_dims[4]),
+            nn.GroupNorm(1, hidden_dims[4]),
             self.activation_function))
         #^ OUTPUT Bxh[4]x10x10x10
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[4],out_channels=hidden_dims[5],kernel_size = 2, stride=2),
-            nn.BatchNorm3d(hidden_dims[5]),
+            nn.GroupNorm(1, hidden_dims[5]),
             self.activation_function))
         #^ OUTPUT Bxh[4]x5x5x5
         self.enc2 = nn.Sequential(*modules)
@@ -95,34 +95,34 @@ class LogVAE(nn.Module):
 
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 2, stride= 2),
-            nn.BatchNorm3d(hidden_dims[1]),
+            nn.GroupNorm(1, hidden_dims[1]),
             self.activation_function))
         #^ OUTPUT Bxh[0]x10x10x10
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 5, stride=1),
-            nn.BatchNorm3d(hidden_dims[2]),
+            nn.GroupNorm(1, hidden_dims[2]),
             self.activation_function))
         #^ OUTPUT Bxh[1]x14x14x14
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[2],out_channels=hidden_dims[3],kernel_size = 5, stride=1),
-            nn.BatchNorm3d(hidden_dims[3]),
+            nn.GroupNorm(1, hidden_dims[3]),
             self.activation_function))
         #^ OUTPUT Bxh[3]x18x18x18
         self.dec1 = nn.Sequential(*modules)
         self.unpool1 = nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 4, stride= 3),
-            nn.BatchNorm3d(hidden_dims[4]),
+            nn.GroupNorm(1, hidden_dims[4]),
             self.activation_function)
         #^ OUTPUT Bxh[3]x55x55x55
         modules = []
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[4], out_channels=hidden_dims[5],kernel_size= 5, stride= 1),
-            nn.BatchNorm3d(hidden_dims[5]),
+            nn.GroupNorm(1, hidden_dims[5]),
             self.activation_function))
         #^ OUTPUT Bxh[4]x59x59x59
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[5],out_channels=1,kernel_size = 6, stride=1),
-            nn.BatchNorm3d(1),
+            nn.GroupNorm(1, 1),
             self.activation_function))
         #^ OUTPUT Bx1x6x64x64
         self.dec2 = nn.Sequential(*modules)
@@ -221,13 +221,6 @@ class LogVAE(nn.Module):
     def loss_function(self,
                       *args,
                       **kwargs) -> dict:
-        """
-        Computes the VAE loss function.
-        KL(N(\mu, \sigma), N(0, 1)) = \log \frac{1}{\sigma} + \frac{\sigma^2 + \mu^2}{2} - \frac{1}{2}
-        :param args:
-        :param kwargs:
-        :return:
-        """
         recons = args[0]
         input = args[1]
         mu = args[2]
@@ -324,22 +317,22 @@ class PatchVAE(nn.Module):
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 16!! ##
         modules.append(nn.Sequential(
             nn.Conv3d(in_channels=1, out_channels=hidden_dims[0],kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(hidden_dims[0]),
+            nn.GroupNorm(1, hidden_dims[0]),
             self.activation_function))
         #^OUTPUT 13x13x13
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(hidden_dims[1]),
+            nn.GroupNorm(1, hidden_dims[1]),
             self.activation_function))
         #^OUTPUT 10x10x10
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(hidden_dims[2]),
+            nn.GroupNorm(1, hidden_dims[2]),
             self.activation_function))
         #^OUTPUT 7x7x7
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(hidden_dims[3]),
+            nn.GroupNorm(1, hidden_dims[3]),
             self.activation_function))
         #^OUTPUT 4x4x4
 
@@ -358,22 +351,22 @@ class PatchVAE(nn.Module):
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 16!! ##
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(hidden_dims[1]),
+            nn.GroupNorm(1, hidden_dims[1]),
             self.activation_function))
         #^OUTPUT 13x13x13
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(hidden_dims[2]),
+            nn.GroupNorm(1, hidden_dims[2]),
             self.activation_function))
         #^OUTPUT 10x10x10
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(hidden_dims[3]),
+            nn.GroupNorm(1, hidden_dims[3]),
             self.activation_function))
         #^OUTPUT 7x7x7
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[3], out_channels=1,kernel_size= 4, stride= 1),
-            nn.BatchNorm3d(1),
+            nn.GroupNorm(1, 1),
             self.activation_function))
         #^OUTPUT 4x4x4
         self.dec1 = nn.Sequential(*modules)
@@ -502,37 +495,120 @@ class SequentialWithArgs(nn.Sequential):
 
 class MultiHeadAttentionWithRelPos(nn.Module):
     """
-    Multi-head self-attention with dynamic 3D relative positional bias.
-    Supports any input spatial grid <= max_shape³ tokens.
+    Multi-head self-attention with rotation-invariant (distance-based)
+    relative positional bias. CLS-aware and key_padding_mask compatible.
     """
 
-    def __init__(self, dim: int, num_heads: int = 4):
+    def __init__(
+        self,
+        dim: int,
+        num_heads: int = 4,
+        hidden_dim: int = 32,
+        num_pool_tokens = 1
+    ):
         super().__init__()
+
+        assert dim % num_heads == 0
+
+        self.dim = dim
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
         self.scale = self.head_dim ** -0.5
 
-        self.mha = nn.MultiheadAttention(dim, num_heads,batch_first=True)
+        self.qkv = nn.Linear(dim, dim * 3)
+        self.proj = nn.Linear(dim, dim)
 
-    def forward(self, x: torch.Tensor, key_padding_mask) -> torch.Tensor:
+        # Distance → bias MLP (shared across all pairs, outputs per-head bias)
+        self.dist_mlp = nn.Sequential(
+            nn.Linear(1, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, num_heads)
+        )
+
+        # Learned CLS interaction bias (per head)
+        self.cls_bias = nn.Parameter(torch.zeros(num_heads))
+
+        self.num_pool_tokens = num_pool_tokens
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        key_padding_mask: torch.Tensor | None = None,
+        coords: torch.Tensor | None = None,
+        has_cls: bool = False,
+    ) -> torch.Tensor:
         """
         x: [B, N, C]
-        returns: [B, N, C]
+        key_padding_mask: [B, N] (True = masked)
+        coords: [N_no_cls, 3] spatial coordinates (no CLS)
+        has_cls: whether token 0 is CLS
         """
 
-        out, _ = self.mha(x, x, x, key_padding_mask=key_padding_mask)
+        B, N, C = x.shape
 
-        return out
+        # ---- QKV ----
+        qkv = self.qkv(x)
+        qkv = qkv.reshape(B, N, 3, self.num_heads, self.head_dim)
+        qkv = qkv.permute(2, 0, 3, 1, 4)
+        q, k, v = qkv
+
+        # ---- Attention logits ----
+        attn_logits = torch.einsum("bhid,bhjd->bhij", q, k) * self.scale
+
+        # ---- Relative positional bias ----
+        if coords is not None:
+            if has_cls:
+                # Token 0 is CLS, coords correspond to tokens [1:]
+                N_spatial = coords.shape[0]
+
+                # Distances among spatial tokens
+                diff = coords[:, None, :] - coords[None, :, :]
+                dist = torch.norm(diff, dim=-1, keepdim=True)  # [N_spatial, N_spatial, 1]
+
+                spatial_bias = self.dist_mlp(dist)  # [N_spatial, N_spatial, heads]
+                spatial_bias = spatial_bias.permute(2, 0, 1)  # [heads, N_spatial, N_spatial]
+
+                K = self.num_pool_tokens  # number of CLS tokens
+                N_spatial = coords.shape[0]
+
+                rel_bias = torch.zeros(
+                    self.num_heads, N, N, device=x.device
+                )
+
+                # CLS ↔ spatial (all CLS tokens)
+                rel_bias[:, :K, K:] = self.cls_bias[:, None, None]
+                rel_bias[:, K:, :K] = self.cls_bias[:, None, None]
+
+                # Spatial ↔ spatial
+                rel_bias[:, K:, K:] = spatial_bias
+
+
+            else:
+                diff = coords[:, None, :] - coords[None, :, :]
+                dist = torch.norm(diff, dim=-1, keepdim=True)
+                rel_bias = self.dist_mlp(dist).permute(2, 0, 1)
+
+            attn_logits = attn_logits + rel_bias.unsqueeze(0)
+
+        # ---- Key padding mask ----
+        if key_padding_mask is not None:
+            mask = key_padding_mask[:, None, None, :]
+            attn_logits = attn_logits.masked_fill(mask, float("-inf"))
+
+        # ---- Softmax ----
+        attn = torch.softmax(attn_logits, dim=-1)
+
+        # ---- Output ----
+        out = torch.einsum("bhij,bhjd->bhid", attn, v)
+        out = out.transpose(1, 2).reshape(B, N, C)
+
+        return self.proj(out)
 
 class TransformerBlock3D(nn.Module):
-    """
-    Transformer block with BatchNorm, MHA, FeedForward, and residual connections.
-    """
-    def __init__(self, dim, num_heads=4, mlp_ratio=4.0):
+    def __init__(self, dim, num_heads=4, mlp_ratio=4.0, num_pool_tokens = 1):
         super().__init__()
 
-        self.attn = MultiHeadAttentionWithRelPos(dim, num_heads)
-
+        self.attn = MultiHeadAttentionWithRelPos(dim, num_heads, num_pool_tokens=num_pool_tokens)
         self.ln1 = nn.LayerNorm(dim)
 
         hidden_dim = int(dim * mlp_ratio)
@@ -544,21 +620,23 @@ class TransformerBlock3D(nn.Module):
 
         self.ln2 = nn.LayerNorm(dim)
 
-    def forward(self, x, key_padding_mask):
-        B, N, C = x.shape
+        self.num_pool_tokens = num_pool_tokens
 
-        x = x + self.attn(x,key_padding_mask)
-        x = self.ln1(x)
-
-        x = x + self.ffn(x)
-        x = self.ln2(x)
-
+    def forward(self, x, key_padding_mask, coords=None, has_cls=False):
+        x = x + self.attn(
+            self.ln1(x),
+            key_padding_mask=key_padding_mask,
+            coords=coords,
+            has_cls=has_cls,
+        )
+        x = x + self.ffn(self.ln2(x))
         return x
 
 class ANNEEForm(nn.Module):
 
     def __init__(self,
         kernel_size: int = 8,
+        input_channels : int = 1,
         token_dimension: int = 256,
         kld_weight: float = 1e-3,
         compression_weight: float = 1e-3,
@@ -571,7 +649,8 @@ class ANNEEForm(nn.Module):
         device = "cpu",
         pool_method = "CLS",
         hidden_dims = [256],
-        raw = False):
+        reconstruct = True,
+        num_pool_tokens = 1):
 
         super(ANNEEForm, self).__init__()
 
@@ -589,44 +668,42 @@ class ANNEEForm(nn.Module):
         self.device = device
         self.pool_method = pool_method
         self.hidden_dims = hidden_dims
+        self.reconstruct = reconstruct
+        self.num_pool_tokens = num_pool_tokens
 
         self.sequential = SequentialWithArgs()
 
-        self.conv1 = nn.Sequential(nn.Conv3d(1, out_channels=int(token_dimension/2),kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
-            nn.BatchNorm3d(int(token_dimension/2)),
+        self.conv1 = nn.Sequential(nn.Conv3d(input_channels, out_channels=int(token_dimension/2),kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
+            nn.GroupNorm(1, int(token_dimension/2)),
             activation_function)
 
         self.conv2 = nn.Sequential(nn.Conv3d(int(token_dimension/2), out_channels=token_dimension,kernel_size = 2+kernel_overlap, stride= 2, padding = int(kernel_overlap/2)),
-            nn.BatchNorm3d(token_dimension),
+            nn.GroupNorm(1, token_dimension),
             activation_function)
 
-        self.transformer_blocks_in = self.sequential(
-            *[TransformerBlock3D(token_dimension, num_heads=num_transformer_heads, mlp_ratio=feed_forward_ratio)
+        self.transformer_blocks = self.sequential(
+            *[TransformerBlock3D(token_dimension, num_heads=num_transformer_heads, mlp_ratio=feed_forward_ratio, num_pool_tokens=num_pool_tokens)
             for _ in range(num_transformer_blocks)])
 
-        self.transformer_blocks_out = self.sequential(
-            *[TransformerBlock3D(token_dimension, num_heads=num_transformer_heads, mlp_ratio=feed_forward_ratio)
-            for _ in range(num_transformer_blocks)])
-
-        self.mu = nn.Sequential(nn.Linear(token_dimension, latent_dim),
+        self.mu = nn.Sequential(nn.Linear(token_dimension*num_pool_tokens, latent_dim),
             activation_function)
         
-        self.var = nn.Sequential(nn.Linear(token_dimension, latent_dim),
+        self.var = nn.Sequential(nn.Linear(token_dimension*num_pool_tokens, latent_dim),
             activation_function)
 
-        self.decoder_input = nn.Sequential(nn.Linear(latent_dim, token_dimension),
-            activation_function)
+        if reconstruct:
 
-        self.deconv1 = nn.Sequential(nn.ConvTranspose3d(token_dimension, out_channels=int(token_dimension/2),kernel_size = 2+kernel_overlap, stride= 2, padding = int(kernel_overlap/2)),
-            nn.BatchNorm3d(int(int(token_dimension/2))),
-            activation_function)
+            self.deconv1 = nn.Sequential(nn.ConvTranspose3d(token_dimension, out_channels=int(token_dimension/2),kernel_size = 2+kernel_overlap, stride= 2, padding = int(kernel_overlap/2)),
+                nn.GroupNorm(1, int(int(token_dimension/2))),
+                activation_function)
 
-        self.deconv2 = nn.Sequential(nn.ConvTranspose3d(int(token_dimension/2), out_channels=1,kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
-            nn.BatchNorm3d(1),
-            activation_function)
+            self.deconv2 = nn.Sequential(nn.ConvTranspose3d(int(token_dimension/2), out_channels=input_channels,kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
+                nn.GroupNorm(1, input_channels),
+                activation_function)
 
-        self.positional_enc = Summer(PositionalEncodingPermute3D(token_dimension))
-        
+        self.multi_CLS = MultiCLS(token_dimension,num_pool_tokens)
+
+
         """
         Prediction heads for multiple quantum properties. These linear layers are applied after the CLS pooling stage to give the model direction on how to pool the latent vector.
         """
@@ -649,36 +726,6 @@ class ANNEEForm(nn.Module):
         input = self.add_gaussian_noise(input,0.05)
         input = self.mask_density(input)
         return input
-    
-    def get_rot_mat(self, theta,phi,psi,batch_size,device):
-        tens1 = torch.tensor(1).to(device)
-        tens0 = torch.tensor(0).to(device)
-        theta = theta.to(device)
-        psi = psi.to(device)
-        phi = phi.to(device)
-        RX = torch.stack([
-                        torch.stack([tens1, tens0, tens0]),
-                        torch.stack([tens0, torch.cos(theta), -torch.sin(theta)]),
-                        torch.stack([tens0, torch.sin(theta), torch.cos(theta)])]).reshape(3,3).to(device)
-
-        RY = torch.stack([
-                        torch.stack([torch.cos(phi), tens0, torch.sin(phi)]),
-                        torch.stack([tens0, tens1, tens0]),
-                        torch.stack([-torch.sin(phi), tens0, torch.cos(phi)])]).reshape(3,3).to(device)
-
-        RZ = torch.stack([
-                        torch.stack([torch.cos(psi), -torch.sin(psi), tens0]),
-                        torch.stack([torch.sin(psi), torch.cos(psi), tens0]),
-                        torch.stack([tens0, tens0, tens1])]).reshape(3,3).to(device)
-        rot_mat = torch.mm(RX,RY)
-        rot_mat = torch.mm(rot_mat,RZ)
-        return f.pad(rot_mat,(0,1,0,0)).unsqueeze(0).repeat(batch_size,1,1)
-
-    def rotate_batch(self, batch,theta,phi,psi,batch_size,device):
-        rot_mat = self.get_rot_mat(theta,phi,psi,batch_size,device)
-        norm_grid = f.affine_grid(rot_mat,batch.unsqueeze(1).size(),align_corners=False)
-        rotated_mat = f.grid_sample(batch.unsqueeze(1),norm_grid,mode='bilinear',align_corners=False,padding_mode="border")
-        return rotated_mat.squeeze(1)
 
     def add_gaussian_noise(self, input, scale):
         return torch.abs(input + (0.1**0.5)*torch.randn(input.shape).to(self.device)*scale)
@@ -708,7 +755,6 @@ class ANNEEForm(nn.Module):
         if pre_augment:
             input = self.pre_pass_augmentation(input)
 
-        input = input.unsqueeze(1)
         _,_,H,D,W = input.shape
 
         stride_size = self.kernel_size
@@ -734,9 +780,19 @@ class ANNEEForm(nn.Module):
 
         _,_,X,Y,Z = input.shape
 
-        input = self.positional_enc(input)
+        coords = torch.stack(
+            torch.meshgrid(
+                torch.arange(X, device=input.device),
+                torch.arange(Y, device=input.device),
+                torch.arange(Z, device=input.device),
+                indexing="ij"
+            ),
+            dim=-1
+        ).reshape(-1, 3).float()
+
+        # input = self.positional_enc(input)
         output = input.flatten(2).permute(0,2,1)
-        return output, model_input, [X,Y,Z]
+        return output, model_input, [X,Y,Z], coords
     
     def regularise(self, input:torch.Tensor) -> torch.Tensor:
         """
@@ -770,6 +826,15 @@ class ANNEEForm(nn.Module):
         output = self.deconv2(input)
         return output
 
+    def rotate_batch(self, input: torch.Tensor):
+        rots_x = torch.randint(4,(1,)).item()
+        rots_y = torch.randint(4,(1,)).item()
+        rots_z = torch.randint(4,(1,)).item()
+        input = torch.rot90(input,k=rots_x,dims=(4,5))
+        input = torch.rot90(input,k=rots_y,dims=(3,5))
+        input = torch.rot90(input,k=rots_z,dims=(3,4))
+        return input
+
     def avg_pool(self,input_mat,kernel_size):
         """
         input_mat : matrix to transform
@@ -786,40 +851,45 @@ class ANNEEForm(nn.Module):
 
     def forward(self, input: torch.Tensor, key_padding_mask: torch.Tensor, pre_aug: bool, post_aug: bool, save_post : bool = False) -> list[torch.Tensor]:
         #BxHxDxW
-        transformer_input, model_input, [X,Y,Z] = self.patch_encode(input,pre_aug,post_aug,save_post)
+        transformer_input, model_input, [X,Y,Z], coords = self.patch_encode(input,pre_aug,post_aug,save_post)
         #BxNxC
         if self.pool_method == "CLS":
-            extra_token = torch.zeros(transformer_input.shape[0],1,transformer_input.shape[2]).to(self.device)
-            transformer_input = torch.cat((extra_token,transformer_input),dim=1)
-            extra_key_pad = torch.zeros((transformer_input.shape[0],1),dtype=torch.bool).to(self.device)
-            extra_key_pad[:,:] = False
-            key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
+            B, _, C = transformer_input.shape
 
-        transformer_output = self.transformer_blocks_in(transformer_input,key_padding_mask)
-        #BxNxC
-        mu, var = self.regularise(transformer_output)
+            extra_tokens = self.multi_CLS(B)
+
+            transformer_input = torch.cat((extra_tokens, transformer_input), dim=1)
+            extra_key_pad = torch.zeros((B, self.num_pool_tokens), dtype=torch.bool, device=self.device)
+            key_padding_mask = torch.cat((extra_key_pad, key_padding_mask), dim=1)
+            has_cls = True
+        else:
+            has_cls = False
+
+        transformer_output = self.transformer_blocks(transformer_input,key_padding_mask=key_padding_mask,coords=coords,has_cls=has_cls)
         """
         Decoding latent_vector to give us reconstruction loss
         """
-        #2xBxNxlatent_dim+1
-        reparam = self.reparameterize(mu, var)
         if self.pool_method == "CLS":
-            latent_vector = reparam[:,0,:]
-            reparam = reparam[:,1:,:]
-            key_padding_mask = key_padding_mask[:,1:]
+            latent_token = transformer_output[:, :self.num_pool_tokens, :]
+            latent_token = latent_token.reshape(B, -1)
+
+            transformer_output = transformer_output[:, self.num_pool_tokens:, :]
+            key_padding_mask = key_padding_mask[:, self.num_pool_tokens:]
+
 
         if self.pool_method == "SUM":
-            latent_vector = torch.sum(reparam,dim=1)
+            latent_token = torch.mean(transformer_output,dim=1)
+        mu, var = self.regularise(latent_token)
+        latent_vector = mu
 
-        #BxNxlatent_dim
-        transformer_input = self.decoder_input(reparam)
 
         #BxNxC
-        transformer_output = self.transformer_blocks_out(transformer_input, key_padding_mask)
-        #BxNxC
-        output = self.patch_decode(transformer_output, [X,Y,Z])
-        #BxHxDxW
-        output = self.avg_pool(output,3)
+        if self.reconstruct:
+            output = self.patch_decode(transformer_output, [X,Y,Z])
+        else:
+            output = None
+        # #BxHxDxW
+        # output = self.avg_pool(output,3)
         #BxHxDxW
         return [output, model_input, mu, var, latent_vector]
 
@@ -867,34 +937,6 @@ class ANNEEForm(nn.Module):
         mu, var = torch.split(pred_tokens, self.latent_dim, dim=2)
         return mu, var
 
-    def loss_function(self,
-                      *args,
-                      **kwargs) -> dict:
-        """
-        Computes the VAE loss function.
-        KL(N(\mu, \sigma), N(0, 1)) = \log \frac{1}{\sigma} + \frac{\sigma^2 + \mu^2}{2} - \frac{1}{2}
-        :param args:
-        :param kwargs:
-        :return:
-        """
-        recons = args[0]
-        input = args[1]
-        mu = args[2]
-        log_var = args[3]
-        padding_mask = args[4]
-        key_padding_mask = args[5]
-        #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
-        #magnitude#
-        recons_loss =f.mse_loss(recons[~padding_mask.unsqueeze(1)], input[~padding_mask.unsqueeze(1)])
-        if self.pool_method == "CLS":
-            extra_key_pad = torch.zeros((mu.shape[0],1),dtype=torch.bool).to(self.device)
-            extra_key_pad[:,:] = False
-            key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
-        kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var[~key_padding_mask] - mu[~key_padding_mask] ** 2 - log_var[~key_padding_mask].exp(), dim = 1), dim = 0)
-        kld_loss = torch.mean(kld_loss)
-        loss = recons_loss + self.kld_weight * kld_loss
-        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach()}
-
 class DownstreamPredictor(nn.Module):
     def __init__(self, ANNEE_Form,
                  hidden_dims = [256],
@@ -915,23 +957,40 @@ class DownstreamPredictor(nn.Module):
 
         self.pretrained = ANNEE_Form
 
+        #USE FOR DISTRIBUTION PREDICTION#
+        # num_of_downstream_heads *= 2
+
         layers = []
         for i, dim in enumerate(hidden_dims):
             if i == 0:
-                layers.append(nn.Sequential(nn.Linear(latent_dimension,dim), nn.BatchNorm1d(dim), nn.Sigmoid(), nn.Dropout(p=0.1)))
+                layers.append(nn.Sequential(nn.Linear(latent_dimension,dim), nn.GroupNorm(1, dim), nn.SiLU(), nn.Dropout(p=0.1)))
                 continue
-            layers.append(nn.Sequential(nn.Linear(hidden_dims[i-1],dim), nn.BatchNorm1d(dim), nn.Sigmoid(), nn.Dropout(p=0.1)))
-        layers.append(nn.Sequential(nn.Linear(hidden_dims[-1],num_of_downstream_heads),nn.ReLU()))
+            layers.append(nn.Sequential(nn.Linear(hidden_dims[i-1],dim), nn.GroupNorm(1, dim), nn.SiLU(), nn.Dropout(p=0.1)))
+        layers.append(nn.Sequential(nn.Linear(hidden_dims[-1],num_of_downstream_heads)))
         self.prediction_heads = nn.Sequential(*layers)
 
     def forward(self, input, key_padding_mask):
         output, model_input, mu, var, latent_vector = self.pretrained(input,key_padding_mask,False,False)
+        # print("---Latent---")
+        # print(latent_vector.std(dim=0).mean())
         predictions = self.prediction_heads(latent_vector)
-        return output, model_input, mu, var, predictions
+        # print("---Predictions---")
+        # print(predictions.std())
+        # print(predictions.mean())
+        return output, model_input, mu, var, predictions, latent_vector
 
     def encode(self, input):
         mu, var, latent_vector, input, shape = self.pretrained.encode(input)
         return latent_vector
+
+    def rotate_batch(self, input: torch.Tensor):
+        rots_x = torch.randint(4,(1,)).item()
+        rots_y = torch.randint(4,(1,)).item()
+        rots_z = torch.randint(4,(1,)).item()
+        input = torch.rot90(input,k=rots_x,dims=(3,4))
+        input = torch.rot90(input,k=rots_y,dims=(2,4))
+        input = torch.rot90(input,k=rots_z,dims=(2,3))
+        return input
 
     def loss_function(self,
                       *args,
@@ -957,59 +1016,48 @@ class DownstreamPredictor(nn.Module):
             extra_key_pad = torch.zeros((mu.shape[0],1),dtype=torch.bool).to(self.device)
             extra_key_pad[:,:] = False
             key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
-        recons_loss =f.l1_loss(recons[~padding_mask.unsqueeze(1)], input[~padding_mask.unsqueeze(1)])
-        kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var[~key_padding_mask] - mu[~key_padding_mask] ** 2 - log_var[~key_padding_mask].exp(), dim = 1), dim = 0)
-        kld_loss = torch.mean(kld_loss)
+        if recons is None:
+            recons_loss = sum_loss = torch.tensor(0)
+        else:
+            recons_loss =f.mse_loss(recons[~padding_mask.unsqueeze(1)], input[~padding_mask.unsqueeze(1)])
+            sum_loss = f.mse_loss(torch.sum(recons[~padding_mask.unsqueeze(1)]), torch.sum(input[~padding_mask.unsqueeze(1)]))
 
-        downstream_loss = f.l1_loss(real_vals,predictions)
+        kld = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
 
-        loss = recons_loss + self.kld_weight * kld_loss + self.downstream_weight * downstream_loss
+        kld_loss = torch.abs(kld-500)
+
+        # Split predictions → μ_pred, logσ_pred
+        # mu_pred, raw_sigma = predictions.chunk(2, dim=-1)
+
+        # sigma = f.softplus(raw_sigma) + 1e-4
+
+        # # Variance
+        # var_pred = sigma.pow(2)
+
+        # real_vals = real_vals.clamp(1e-6, 1 - 1e-6)
+
+        # real_logits = torch.log(real_vals / (1 - real_vals))
+
+        # Gaussian negative log-likelihood
+        # downstream_loss = 0.5 * torch.mean(
+        #     (real_logits - mu_pred).pow(2) / var_pred + 2.0 * torch.log(sigma)
+        # )
+
+        # downstream_loss = f.mse_loss(mu_pred, real_logits)
+
+        downstream_loss = f.mse_loss(predictions, real_vals)
+
+        loss = torch.clamp(recons_loss + self.downstream_weight * downstream_loss + self.kld_weight * kld_loss,min=0,max=1000)
         return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach(), "Downstream_Loss" : downstream_loss.detach()}
 
-class PurePredictor(nn.Module):
-    """
-    Flexible MLP for predicting 12 molecular properties from fixed embeddings.
-    Allows variable number of layers, activation functions, dropout, and batch norm.
-    """
-    def __init__(
-        self,
-        input_dim: int,
-        hidden_dims: list,
-        activation = torch.nn.ReLU(),
-        dropout: float = 0.1,
-        batch_norm: bool = True,
-        output_dim: int = 12,
-    ):
+class MultiCLS(nn.Module):
+    def __init__(self, d_model, num_cls):
         super().__init__()
-        
-        self.activation = activation
-        self.dropout_p = dropout
-        self.batch_norm = batch_norm
+        self.cls_tokens = nn.Parameter(torch.zeros(num_cls, d_model))
+        self.cls_offsets = nn.Parameter(
+            0.01 * torch.randn(num_cls, d_model)
+        )
 
-        # ----- Build layers -----
-        layers = []
-        prev_dim = input_dim
-
-        for h_dim in hidden_dims:
-            layers.append(nn.Linear(prev_dim, h_dim))
-
-            if batch_norm:
-                layers.append(nn.BatchNorm1d(h_dim))
-
-            layers.append(self.activation)
-
-            if dropout > 0:
-                layers.append(nn.Dropout(dropout))
-
-            prev_dim = h_dim
-
-        # Output layer (no activation)
-        layers.append(nn.Linear(prev_dim, output_dim))
-
-        self.model = nn.Sequential(*layers)
-
-    def forward(self, x):
-        return self.model(x)
-    
-    def loss_function(self, pred, actual):
-        return {"loss":f.l1_loss(pred,actual)}
+    def forward(self, batch_size):
+        cls = self.cls_tokens + self.cls_offsets
+        return cls.unsqueeze(0).expand(batch_size, -1, -1)

@@ -5,6 +5,8 @@ import torch
 import yaml
 from utils import get_padding_mask
 from pyscf import gto, tools
+from natsort import natsorted
+import math
 # Physical constants
 E_CHARGE = 1.602176634e-19              # Coulomb
 DEBYE_CONV = 3.33564095198152e-30       # 1 Debye = 3.33564e-30 C·m
@@ -129,8 +131,13 @@ def main_from_density_pt():
                 grid_size = data.grid_size.numpy()
                 coords = data.coords.numpy()
                 atom_types = data.atom_types.numpy()
+                rho = data.chg_labels
+                for a, atom in enumerate(atom_types):
+                    if atom > 1:
+                        #rho = add_gaussian(rho,coords[a],data.probe_coords)
+                        atom_types[a] -= 2
                 spacing=(cell[0][0][0]/grid_size[0][0], cell[0][1][1]/grid_size[0][1], cell[0][2][2]/grid_size[0][2])
-                density_grid = data.chg_labels.view((grid_size[0][0],grid_size[0][1],grid_size[0][2])).numpy()
+                density_grid = rho.view((grid_size[0][0],grid_size[0][1],grid_size[0][2])).numpy()
                 result_orig = compute_dipole_moments(
                     density=density_grid*1e30,
                     spacing=[spacing[0]*1e-10,spacing[1]*1e-10,spacing[2]*1e-10],
@@ -144,8 +151,8 @@ def main_from_density_pt():
                 print("Origin (metres):", result_orig["origin"])
                 print(atom_types,flush=True)
                 orig_dipoles.append(result_orig["total_debye"])
-                torch.save(orig_dipoles,"/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_mymats/calc_dipoles.pt")
-                if i == 250:
+                torch.save(orig_dipoles,"/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_mymats/orig_dipoles.pt")
+                if i == 99:
                     break
             break
 DEBYE = 2.541746  # 1 e·Bohr to Debye
@@ -213,17 +220,17 @@ def compute_dipole_from_cube(cube_file):
     print("NUCLEAR:", nuc_dip_norm)
 
     # --- Build grid coordinates ---
-    xs = origin[0] + np.arange(nx)[:, None, None] * ax[0] + \
-         np.arange(ny)[None, :, None] * ay[0] + \
-         np.arange(nz)[None, None, :] * az[0]
+    xs = origin[0] + np.arange(nx)[:, None, None] * ax[0] + ax[0]/2 + \
+         np.arange(ny)[None, :, None] * ay[0] + ay[0] / 2 + \
+         np.arange(nz)[None, None, :] * az[0] + az[0] / 2
 
-    ys = origin[1] + np.arange(nx)[:, None, None] * ax[1] + \
-         np.arange(ny)[None, :, None] * ay[1] + \
-         np.arange(nz)[None, None, :] * az[1]
+    ys = origin[1] + np.arange(nx)[:, None, None] * ax[1] + ax[1]/2 + \
+         np.arange(ny)[None, :, None] * ay[1] + ay[1] / 2 + \
+         np.arange(nz)[None, None, :] * az[1] + az[1] / 2
 
-    zs = origin[2] + np.arange(nx)[:, None, None] * ax[2] + \
-         np.arange(ny)[None, :, None] * ay[2] + \
-         np.arange(nz)[None, None, :] * az[2]
+    zs = origin[2] + np.arange(nx)[:, None, None] * ax[2] + ax[2]/2 + \
+         np.arange(ny)[None, :, None] * ay[2] +ay[2] / 2 + \
+         np.arange(nz)[None, None, :] * az[2] + az[2] / 2
 
     # Volume element
     dV = abs(np.linalg.det(np.column_stack([ax, ay, az])))
@@ -495,17 +502,16 @@ def main_from_cube():
     dipoles = []
     spans = []
     spacings = []
-    dipole_folder = Path("densities")
-    for dipole_cube in sorted(dipole_folder.iterdir()):
-        cube = dipole_cube.name
-        cube_to_proc = dipole_folder / cube
-        mu, mu_total, R_CNC = compute_dipole_from_cube(cube_to_proc)
+    dipole_folder = Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/spacing0.1")
+    for folder in natsorted(dipole_folder.iterdir()):
+        for file in folder.iterdir():
+            if file.name == "Dt.cube":
+                calc_file = file
+                break
+        mu, mu_total, R_CNC, Ne = compute_dipole_from_cube(file)
+        print(mu)
         dipoles.append(mu_total)
-        spans.append(int(cube.split("_")[1].split("g")[1].split("s")[0]))
-        spacings.append(int(cube.split("_")[2].split(".")[0]))
-    torch.save(dipoles,"dipoles.pt")
-    torch.save(spans,"spans.pt")
-    torch.save(spacings,"spacings.pt")       
+    torch.save(dipoles,"/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_mymats/dipoles.pt")     
 
 def write_cube(
     filename: str,
@@ -614,4 +620,14 @@ def write_cube(
     # done
     return None
 
+def add_gaussian(rho, centre, probe_coords):
+    a = 1
+    probe_coords_r = a*torch.FloatTensor([torch.norm(probe_coord-centre) for probe_coord in probe_coords])
+    func_eval = 2*math.sqrt(a/math.pi) * exponential_func(probe_coords_r,1)
+    return rho + func_eval
+
+def exponential_func(r,cutoff):
+    density = torch.where(r<cutoff, torch.exp(-r), 0)
+    return density
+#main_from_cube()
 main_from_density_pt()

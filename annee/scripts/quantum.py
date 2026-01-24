@@ -161,7 +161,7 @@ def calculate_orbitals(atomic_symbols,atomic_coordinates,charge,multiplicity):
 
 psi4.set_options({
         'cubeprop_tasks': ['density'],   # ONLY density
-        'CUBIC_GRID_SPACING' : [0.1,0.1,0.1],
+        'CUBIC_GRID_SPACING' : [0.2,0.2,0.2],
         'CUBIC_GRID_OVERAGE' : [4.0,4.0,4.0]})
 
 my_files, batch_num, array_num = get_my_files(array_index,batch_index,file_list)
@@ -169,8 +169,9 @@ my_files, batch_num, array_num = get_my_files(array_index,batch_index,file_list)
 def calculate_on_file(file,identifier):
     atom_types, coords, smiles = load_data(file)
     charge, mult = get_charge_mult(smiles)
-    directory = "/rds/project/rds-LhjZoPz1e9s/hilbert/ellis/QM9-DFT/"+str(identifier+array_index*array_num+batch_num*batch_index)
-    if Path(directory).exists():
+    #directory = "/rds/project/rds-LhjZoPz1e9s/hilbert/ellis/QM9-DFT/"+str(identifier+array_index*array_num+batch_num*batch_index)
+    directory = "/rds/project/rds-LhjZoPz1e9s/hilbert/ellis/QM9-DFT0.2/"+str(identifier+array_index*array_num+batch_num*batch_index)
+    if Path(directory).exists() and 1 == 2:
         print("EXISTS SKIPPING")
     else:
         psi4.set_options({'CUBEPROP_FILEPATH' : directory})
