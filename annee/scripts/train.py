@@ -45,6 +45,7 @@ def train_one_epoch(epoch,step_total,gradient_accumulation):
     predicted_vals = []
     true_vals = []
     latent_vectors = []
+    transformer_tokens = []
     for i, indexed_data in enumerate(training_loader):
         num_passes_since_update += 1
         step_total+=1
@@ -87,9 +88,10 @@ def train_one_epoch(epoch,step_total,gradient_accumulation):
             continue
 
         with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
-            output, input, mu, log_var, predictions, latent_vector = model(data,key_padding_mask)
-            # latent_vectors.append(latent_vector.detach())
-            # torch.save(latent_vectors,"LatentVars.pt")
+            output, input, mu, log_var, predictions, latent_vector, transformer_output = model(data,key_padding_mask)
+            if i % 200 == 0:
+                latent_vectors.append(latent_vector.detach())
+                transformer_tokens.append(transformer_output)
             # Compute the loss and its gradients - Here we compute loss based on unrotated sample as 
             # this will ideally yield a rotationally invariant latent space
             loss_out = model.loss_function(output, input, mu, log_var, pred_vals, predictions, padding_mask, key_padding_mask)
@@ -150,6 +152,8 @@ def train_one_epoch(epoch,step_total,gradient_accumulation):
                 running_recons_loss = 0.
     scheduler_downstream.step()
     scheduler_compressor.step()
+    torch.save(latent_vectors,"LatentVarsUnreg.pt")
+    torch.save(transformer_tokens,"TransformerTokens.pt")
     return last_loss, step_total
 
 if __name__ == "__main__":
@@ -161,7 +165,7 @@ if __name__ == "__main__":
     parser.add_argument("--model_path",
                         type=Path,
                         help="Location of the folder containing config.yaml and model.pt (if first run then model.pt will be created)",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/ClaudeTrials/POSTSHUFFLE/RegularSUM"))
+                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/ClaudeTrials/POSTSHUFFLE/RegularCLS"))
     parser.add_argument("--values_path",
                         type=Path,
                         help="Location of the values that are to be predicted by the model. The values should be provided using the same indexing as the val_inds and train_inds",
@@ -182,7 +186,7 @@ if __name__ == "__main__":
     train_inds = data_path / "train_inds"
     val_inds = data_path / "val_inds"
 
-    check_path = model_path / "model.pt"
+    check_path = model_path / "model_old.pt"
     inference_path = model_path / "inference"
 
     #LOAD HYPERPARAMS#
@@ -247,7 +251,7 @@ if __name__ == "__main__":
         return torch.stack(padded_batch), indices
 
     #LOAD MODELS#
-    trans_model = ANNEEForm(latent_dim=latent_dim*num_pool_tokens,kld_weight=kld_weight,num_transformer_blocks=num_transformer_blocks,
+    trans_model = ANNEEForm(activation_function=torch.nn.Tanh(),latent_dim=latent_dim*num_pool_tokens,kld_weight=kld_weight,num_transformer_blocks=num_transformer_blocks,
     num_transformer_heads=num_transformer_heads,num_pool_tokens=num_pool_tokens,feed_forward_ratio=feed_forward_ratio,kernel_size=kernel_size,
     token_dimension=token_dimension,kernel_overlap = kernel_overlap, device=device,pool_method=pool_method,input_channels=input_channels,
     reconstruct=reconstruct).to(device)
@@ -385,7 +389,7 @@ if __name__ == "__main__":
 
                 with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
                     vpred_vals = prediction_values[vindices]
-                    voutput, vinput, vmu, vlog_var, vpredictions, vlatent_vector = model(vdata,vkey_padding_mask)
+                    voutput, vinput, vmu, vlog_var, vpredictions, vlatent_vector, vtokens = model(vdata,vkey_padding_mask)
                     predicted_vals.append(vpredictions.detach())
                     true_vals.append(vpred_vals.detach())
                 # Compute the loss and its gradients

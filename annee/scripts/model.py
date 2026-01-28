@@ -891,7 +891,7 @@ class ANNEEForm(nn.Module):
         # #BxHxDxW
         # output = self.avg_pool(output,3)
         #BxHxDxW
-        return [output, model_input, mu, var, latent_vector]
+        return [output, model_input, mu, var, latent_vector, transformer_output]
 
     def encode(self, input, pre_augment = False, post_augment = False):
         #BxHxDxW
@@ -970,14 +970,11 @@ class DownstreamPredictor(nn.Module):
         self.prediction_heads = nn.Sequential(*layers)
 
     def forward(self, input, key_padding_mask):
-        output, model_input, mu, var, latent_vector = self.pretrained(input,key_padding_mask,False,False)
-        # print("---Latent---")
-        # print(latent_vector.std(dim=0).mean())
+        output, model_input, mu, var, latent_vector, transformer_output = self.pretrained(input,key_padding_mask,False,False)
+
         predictions = self.prediction_heads(latent_vector)
-        # print("---Predictions---")
-        # print(predictions.std())
-        # print(predictions.mean())
-        return output, model_input, mu, var, predictions, latent_vector
+
+        return output, model_input, mu, var, predictions, latent_vector, transformer_output
 
     def encode(self, input):
         mu, var, latent_vector, input, shape = self.pretrained.encode(input)
@@ -1022,30 +1019,13 @@ class DownstreamPredictor(nn.Module):
             recons_loss =f.mse_loss(recons[~padding_mask.unsqueeze(1)], input[~padding_mask.unsqueeze(1)])
             sum_loss = f.mse_loss(torch.sum(recons[~padding_mask.unsqueeze(1)]), torch.sum(input[~padding_mask.unsqueeze(1)]))
 
-        kld = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
+        if self.kld_weight <= 0:
+            kld_loss = torch.tensor(0)
+        else:
+            kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
 
-        kld_loss = torch.abs(kld-500)
 
-        # Split predictions → μ_pred, logσ_pred
-        # mu_pred, raw_sigma = predictions.chunk(2, dim=-1)
-
-        # sigma = f.softplus(raw_sigma) + 1e-4
-
-        # # Variance
-        # var_pred = sigma.pow(2)
-
-        # real_vals = real_vals.clamp(1e-6, 1 - 1e-6)
-
-        # real_logits = torch.log(real_vals / (1 - real_vals))
-
-        # Gaussian negative log-likelihood
-        # downstream_loss = 0.5 * torch.mean(
-        #     (real_logits - mu_pred).pow(2) / var_pred + 2.0 * torch.log(sigma)
-        # )
-
-        # downstream_loss = f.mse_loss(mu_pred, real_logits)
-
-        downstream_loss = f.mse_loss(predictions, real_vals)
+        downstream_loss = f.l1_loss(predictions,real_vals)
 
         loss = torch.clamp(recons_loss + self.downstream_weight * downstream_loss + self.kld_weight * kld_loss,min=0,max=1000)
         return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach(), "Downstream_Loss" : downstream_loss.detach()}
