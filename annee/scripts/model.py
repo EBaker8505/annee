@@ -52,34 +52,34 @@ class LogVAE(nn.Module):
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 64!! ##
         modules.append(nn.Sequential(
             nn.Conv3d(in_channels, out_channels=hidden_dims[0],kernel_size= 6, stride= 1),
-            nn.GroupNorm(1, hidden_dims[0]),
+            LayerNormLast(hidden_dims[0]),
             self.activation_function))
         #^ OUTPUT Bxh[0]x59x59x59
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 5, stride= 1),
-            nn.GroupNorm(1, hidden_dims[1]),
+            LayerNormLast(hidden_dims[1]),
             self.activation_function))
         #^ OUTPUT Bxh[1]x55x55x55
         self.enc1 = nn.Sequential(*modules)
         modules = []
         self.pool1 = nn.Sequential(
             nn.Conv3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 4, stride=3),
-            nn.GroupNorm(1, hidden_dims[2]),
+            LayerNormLast(hidden_dims[2]),
             self.activation_function)
         #^ OUTPUT Bxh[1]x18x18x18
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 5, stride= 1),
-            nn.GroupNorm(1, hidden_dims[3]),
+            LayerNormLast(hidden_dims[3]),
             self.activation_function))
         #^ OUTPUT Bxh[2]x14x14x14
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 5, stride= 1),
-            nn.GroupNorm(1, hidden_dims[4]),
+            LayerNormLast(hidden_dims[4]),
             self.activation_function))
         #^ OUTPUT Bxh[4]x10x10x10
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[4],out_channels=hidden_dims[5],kernel_size = 2, stride=2),
-            nn.GroupNorm(1, hidden_dims[5]),
+            LayerNormLast(hidden_dims[5]),
             self.activation_function))
         #^ OUTPUT Bxh[4]x5x5x5
         self.enc2 = nn.Sequential(*modules)
@@ -95,34 +95,34 @@ class LogVAE(nn.Module):
 
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 2, stride= 2),
-            nn.GroupNorm(1, hidden_dims[1]),
+            LayerNormLast(hidden_dims[1]),
             self.activation_function))
         #^ OUTPUT Bxh[0]x10x10x10
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 5, stride=1),
-            nn.GroupNorm(1, hidden_dims[2]),
+            LayerNormLast(hidden_dims[2]),
             self.activation_function))
         #^ OUTPUT Bxh[1]x14x14x14
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[2],out_channels=hidden_dims[3],kernel_size = 5, stride=1),
-            nn.GroupNorm(1, hidden_dims[3]),
+            LayerNormLast(hidden_dims[3]),
             self.activation_function))
         #^ OUTPUT Bxh[3]x18x18x18
         self.dec1 = nn.Sequential(*modules)
         self.unpool1 = nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 4, stride= 3),
-            nn.GroupNorm(1, hidden_dims[4]),
+            LayerNormLast(hidden_dims[4]),
             self.activation_function)
         #^ OUTPUT Bxh[3]x55x55x55
         modules = []
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[4], out_channels=hidden_dims[5],kernel_size= 5, stride= 1),
-            nn.GroupNorm(1, hidden_dims[5]),
+            LayerNormLast(hidden_dims[5]),
             self.activation_function))
         #^ OUTPUT Bxh[4]x59x59x59
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[5],out_channels=1,kernel_size = 6, stride=1),
-            nn.GroupNorm(1, 1),
+            LayerNormLast(1),
             self.activation_function))
         #^ OUTPUT Bx1x6x64x64
         self.dec2 = nn.Sequential(*modules)
@@ -317,22 +317,22 @@ class PatchVAE(nn.Module):
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 16!! ##
         modules.append(nn.Sequential(
             nn.Conv3d(in_channels=1, out_channels=hidden_dims[0],kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, hidden_dims[0]),
+            LayerNormLast(hidden_dims[0]),
             self.activation_function))
         #^OUTPUT 13x13x13
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, hidden_dims[1]),
+            LayerNormLast(hidden_dims[1]),
             self.activation_function))
         #^OUTPUT 10x10x10
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, hidden_dims[2]),
+            LayerNormLast(hidden_dims[2]),
             self.activation_function))
         #^OUTPUT 7x7x7
         modules.append(nn.Sequential(
             nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, hidden_dims[3]),
+            LayerNormLast(hidden_dims[3]),
             self.activation_function))
         #^OUTPUT 4x4x4
 
@@ -351,22 +351,22 @@ class PatchVAE(nn.Module):
         # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 16!! ##
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, hidden_dims[1]),
+            LayerNormLast(hidden_dims[1]),
             self.activation_function))
         #^OUTPUT 13x13x13
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, hidden_dims[2]),
+            LayerNormLast(hidden_dims[2]),
             self.activation_function))
         #^OUTPUT 10x10x10
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, hidden_dims[3]),
+            LayerNormLast(hidden_dims[3]),
             self.activation_function))
         #^OUTPUT 7x7x7
         modules.append(nn.Sequential(
             nn.ConvTranspose3d(hidden_dims[3], out_channels=1,kernel_size= 4, stride= 1),
-            nn.GroupNorm(1, 1),
+            LayerNormLast(1),
             self.activation_function))
         #^OUTPUT 4x4x4
         self.dec1 = nn.Sequential(*modules)
@@ -491,6 +491,18 @@ class SequentialWithArgs(nn.Sequential):
     def forward(self, x, *args, **kwargs):
         for module in self:
             x = module(x, *args, **kwargs)
+        return x
+
+class LayerNormLast(nn.Module):
+    def __init__(self, num_channels):
+        super().__init__()
+        self.ln = nn.LayerNorm(num_channels)
+
+    def forward(self, x):
+        # x: (N, C, D, H, W)
+        x = x.permute(0, 2, 3, 4, 1)   # -> (N, D, H, W, C)
+        x = self.ln(x)
+        x = x.permute(0, 4, 1, 2, 3)   # -> (N, C, D, H, W)
         return x
 
 class MultiHeadAttentionWithRelPos(nn.Module):
@@ -649,8 +661,8 @@ class ANNEEForm(nn.Module):
         device = "cpu",
         pool_method = "CLS",
         hidden_dims = [256],
-        reconstruct = True,
-        num_pool_tokens = 1):
+        num_pool_tokens = 1,
+        mode = "Pretraining"):
 
         super(ANNEEForm, self).__init__()
 
@@ -668,17 +680,17 @@ class ANNEEForm(nn.Module):
         self.device = device
         self.pool_method = pool_method
         self.hidden_dims = hidden_dims
-        self.reconstruct = reconstruct
         self.num_pool_tokens = num_pool_tokens
+        self.mode = mode
 
         self.sequential = SequentialWithArgs()
 
         self.conv1 = nn.Sequential(nn.Conv3d(input_channels, out_channels=int(token_dimension/2),kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
-            nn.GroupNorm(1, int(token_dimension/2)),
+            LayerNormLast(int(token_dimension/2)),
             activation_function)
 
         self.conv2 = nn.Sequential(nn.Conv3d(int(token_dimension/2), out_channels=token_dimension,kernel_size = 2+kernel_overlap, stride= 2, padding = int(kernel_overlap/2)),
-            nn.GroupNorm(1, token_dimension),
+            LayerNormLast(token_dimension),
             activation_function)
 
         self.transformer_blocks = self.sequential(
@@ -691,15 +703,13 @@ class ANNEEForm(nn.Module):
         self.var = nn.Sequential(nn.Linear(token_dimension*num_pool_tokens, latent_dim),
             activation_function)
 
-        if reconstruct:
+        self.deconv1 = nn.Sequential(nn.ConvTranspose3d(token_dimension, out_channels=int(token_dimension/2),kernel_size = 2+kernel_overlap, stride= 2, padding = int(kernel_overlap/2)),
+            LayerNormLast(int(int(token_dimension/2))),
+            activation_function)
 
-            self.deconv1 = nn.Sequential(nn.ConvTranspose3d(token_dimension, out_channels=int(token_dimension/2),kernel_size = 2+kernel_overlap, stride= 2, padding = int(kernel_overlap/2)),
-                nn.GroupNorm(1, int(int(token_dimension/2))),
-                activation_function)
-
-            self.deconv2 = nn.Sequential(nn.ConvTranspose3d(int(token_dimension/2), out_channels=input_channels,kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
-                nn.GroupNorm(1, input_channels),
-                activation_function)
+        self.deconv2 = nn.Sequential(nn.ConvTranspose3d(int(token_dimension/2), out_channels=input_channels,kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
+            LayerNormLast(input_channels),
+            activation_function)
 
         self.multi_CLS = MultiCLS(token_dimension,num_pool_tokens)
 
@@ -871,7 +881,9 @@ class ANNEEForm(nn.Module):
         """
         if self.pool_method == "CLS":
             latent_token = transformer_output[:, :self.num_pool_tokens, :]
-            latent_token = latent_token.reshape(B, -1)
+            #CHANGE WHEN GOING BACK TO REGULAR POOLING TRANSFORMER#
+            latent_token = transformer_output.reshape(B,-1)
+            #latent_token = latent_token.reshape(B, -1)
 
             transformer_output = transformer_output[:, self.num_pool_tokens:, :]
             key_padding_mask = key_padding_mask[:, self.num_pool_tokens:]
@@ -879,18 +891,19 @@ class ANNEEForm(nn.Module):
 
         if self.pool_method == "SUM":
             latent_token = torch.mean(transformer_output,dim=1)
-        mu, var = self.regularise(latent_token)
-        latent_vector = mu
-
+        # mu, var = self.regularise(latent_token)
+        mu = torch.zeros(1)
+        var = torch.zeros(1)
+        #CHANGE WHEN STARTING TO USE KLD LOSS#
+        #CHANGE WHEN GOING BACK TO REGULAR POOLING TRANSFORMER#
+        latent_vector = latent_token
 
         #BxNxC
-        if self.reconstruct:
+        if self.mode == "Pretraining":
             output = self.patch_decode(transformer_output, [X,Y,Z])
         else:
-            output = None
-        # #BxHxDxW
-        # output = self.avg_pool(output,3)
-        #BxHxDxW
+            output = self.patch_decode(transformer_output, [X,Y,Z])
+
         return [output, model_input, mu, var, latent_vector, transformer_output]
 
     def encode(self, input, pre_augment = False, post_augment = False):
@@ -945,11 +958,13 @@ class DownstreamPredictor(nn.Module):
                  kld_weight = 1e-6,
                  downstream_weight = 1,
                  pool_method = "CLS",
-                 device = "cpu",):
+                 device = "cpu",
+                 mode = "Pretraining"):
         super(DownstreamPredictor, self).__init__()
 
         self.kld_weight = kld_weight
         self.downstream_weight = downstream_weight
+        self.mode = mode
 
         self.pool_method = pool_method
         self.device = device
@@ -963,17 +978,19 @@ class DownstreamPredictor(nn.Module):
         layers = []
         for i, dim in enumerate(hidden_dims):
             if i == 0:
-                layers.append(nn.Sequential(nn.Linear(latent_dimension,dim), nn.GroupNorm(1, dim), nn.SiLU(), nn.Dropout(p=0.1)))
+                layers.append(nn.Sequential(nn.Linear(latent_dimension,dim), nn.LayerNorm(dim), nn.SiLU(), nn.Dropout(p=0.1)))
                 continue
-            layers.append(nn.Sequential(nn.Linear(hidden_dims[i-1],dim), nn.GroupNorm(1, dim), nn.SiLU(), nn.Dropout(p=0.1)))
+            layers.append(nn.Sequential(nn.Linear(hidden_dims[i-1],dim), nn.LayerNorm(dim), nn.SiLU(), nn.Dropout(p=0.1)))
         layers.append(nn.Sequential(nn.Linear(hidden_dims[-1],num_of_downstream_heads)))
         self.prediction_heads = nn.Sequential(*layers)
 
     def forward(self, input, key_padding_mask):
         output, model_input, mu, var, latent_vector, transformer_output = self.pretrained(input,key_padding_mask,False,False)
 
-        predictions = self.prediction_heads(latent_vector)
-
+        if self.mode == "Finetuning":
+            predictions = self.prediction_heads(latent_vector)
+        else:
+            predictions = None
         return output, model_input, mu, var, predictions, latent_vector, transformer_output
 
     def encode(self, input):
@@ -1007,28 +1024,43 @@ class DownstreamPredictor(nn.Module):
         predictions = args[5]
         padding_mask = args[6]
         key_padding_mask = args[7]
+        latent_vectors = args[8]
         #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
         #magnitude#
         if self.pool_method == "CLS":
-            extra_key_pad = torch.zeros((mu.shape[0],1),dtype=torch.bool).to(self.device)
+            extra_key_pad = torch.zeros((recons.shape[0],1),dtype=torch.bool).to(self.device)
             extra_key_pad[:,:] = False
             key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
         if recons is None:
-            recons_loss = sum_loss = torch.tensor(0)
+            recons_loss = torch.tensor(0)
         else:
-            recons_loss =f.mse_loss(recons[~padding_mask.unsqueeze(1)], input[~padding_mask.unsqueeze(1)])
-            sum_loss = f.mse_loss(torch.sum(recons[~padding_mask.unsqueeze(1)]), torch.sum(input[~padding_mask.unsqueeze(1)]))
+            recons_loss =f.mse_loss(recons.masked_fill(padding_mask,0), input.masked_fill(padding_mask,0))
 
         if self.kld_weight <= 0:
             kld_loss = torch.tensor(0)
         else:
             kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
 
+        if predictions is None:
+            prediction_loss = torch.tensor(0)
+        else:
+            prediction_loss = f.l1_loss(predictions,real_vals)
 
-        downstream_loss = f.l1_loss(predictions,real_vals)
+        # X = f.normalize(latent_vectors, dim=1)
+        # S = X at X.T
+        # downstream_loss = prediction_loss + S.triu(diagonal=1).sum().pow(2)
+
+        # VICReg-style variance regularization
+        if latent_vectors.shape[0] == 1:
+            downstream_loss = prediction_loss
+        else:
+            std = torch.sqrt(latent_vectors.var(dim=0) + 1e-4)
+            var_loss = torch.mean(f.relu(1.0 - std))
+            downstream_loss = 0.01 * var_loss + prediction_loss
+
 
         loss = torch.clamp(recons_loss + self.downstream_weight * downstream_loss + self.kld_weight * kld_loss,min=0,max=1000)
-        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach(), "Downstream_Loss" : downstream_loss.detach()}
+        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach(), "Downstream_Loss" : downstream_loss.detach(), "Prediction_Loss" : prediction_loss.detach()}
 
 class MultiCLS(nn.Module):
     def __init__(self, d_model, num_cls):
