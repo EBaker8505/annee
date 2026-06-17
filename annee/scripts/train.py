@@ -1,483 +1,656 @@
-import wandb
-import csv
-from datetime import datetime
-from dataset import IndexedDataset, ShuffleBufferDataset
-import argparse
-from pathlib import Path
-from model import ANNEEForm, DownstreamPredictor
-import random
-import yaml
-from torch.optim.lr_scheduler import ExponentialLR
-from torch.nn import functional as f
+import pytorch_lightning as pl
 import torch
+import math
+from torch.nn import functional as F
 from torch.utils.data import DataLoader
+from torch.optim.lr_scheduler import ExponentialLR
+from lightning.pytorch.callbacks import ModelCheckpoint
+import wandb
+import yaml
+import pandas as pd
+from pathlib import Path
+import random
+import argparse
+import os
+from itertools import chain
 
-def CreateDataLoader(dataset,batch_size):
-    loader = DataLoader(dataset,batch_size=batch_size,shuffle=False,num_workers=12,prefetch_factor=8,collate_fn=pad_collate_fn_3d)
-    return loader
+from dataset import ZarrBucketDataset
+from model import ANNEEForm, DownstreamPredictor
 
-def is_bad_batch(data, key_padding_mask, padding_mask):
-    if not torch.isfinite(data).all():
-        return True
 
-    valid = ~key_padding_mask
-    if 0 in valid.sum(dim=1):
-        return True
+# =========================
+# Lightning DataModule
+# =========================
+class ANNEEDataModule(pl.LightningDataModule):
+    def __init__(self, train_path, val_path, batch_size, kernel_size):
+        super().__init__()
+        self.train_path = train_path
+        self.val_path = val_path
+        self.batch_size = batch_size
+        self.kernel_size = kernel_size
 
-    if data.abs().max() > 1e7:  # tune threshold
-        return True
+    def setup(self, stage=None):
+        self.train_dataset = ZarrBucketDataset(self.train_path)
+        self.val_dataset = ZarrBucketDataset(self.val_path)
 
-    return False
-
-def train_one_epoch(epoch,step_total,gradient_accumulation):
-    optimizer.zero_grad(set_to_none=True)
-    num_passes_since_update = 0
-    running_loss = 0.
-    running_downstream_loss = 0.
-    running_KLD_loss = 0.
-    running_recons_loss = 0.
-    running_prediction_loss = 0.
-    last_loss = 0.
-    for i, indexed_data in enumerate(training_loader):
-        num_passes_since_update += 1
-        step_total+=1
-            # Zero your gradients for every batch!
-        data = torch.abs(indexed_data[0]).to(device)
-
-        indices = indexed_data[1]
-        key_padding_mask = indexed_data[2].to(device)
-        padding_mask = indexed_data[3].to(device)
-        pred_vals = prediction_values[indices]
-            # Make predictions for this batch
-        #Modifying the data to assist with learning#
-        # Safe epsilon for FP32
-
-        eps = 1e-12
-
-        if take_log:
-            
-            data = torch.log(data.clamp(min=eps))
-
-            # Safe normalization
-            data_min = data.amin(dim=(-3,-2,-1), keepdim=True)
-            data = data - data_min
-
-        data_max = data.amax(dim=(-3,-2,-1), keepdim=True)
-        data = torch.abs(data) / data_max.clamp(min=eps)
-
-        if input_channels == 2:
-            mask = torch.sigmoid(70 * (data - 0.9*torch.max(data)))
-            ed = data * (1 - mask)
-            ed = ed + mask * torch.max(ed)
-            cusps = data * mask
-            data = torch.cat((ed,cusps),dim=1)
-
-        if is_bad_batch(data,key_padding_mask,padding_mask):
-            print("BAD BATCH")
-            print(i,flush=True)
-            continue
-
-        with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
-            output, input, mu, log_var, predictions, latent_vector, transformer_output = model(data,key_padding_mask)
-            # Compute the loss and its gradients - Here we compute loss based on unrotated sample as 
-            # this will ideally yield a rotationally invariant latent space
-            loss_out = model.loss_function(output, input, mu, log_var, pred_vals, predictions, padding_mask, key_padding_mask, latent_vector)
-        loss = loss_out['loss']
-        if torch.isinf(loss) or torch.isnan(loss):
-            print(i)
-            print("-------------------INPUT----------------------")
-            print(input)
-            print("-------------------OUTPUT----------------------")
-            print(output)
-            print("-------------------KEY_PADDING_MASK----------------------")
-            print(key_padding_mask)
-            print("-------------------PADDING_MASK----------------------")
-            print(padding_mask)
-            print("-------------------DATA----------------------")
-            print(data)
-            print(loss_out['loss'])
-            print(loss_out['Downstream_Loss'])
-            print(loss_out['KLD'])
-            print(loss_out['Reconstruction_Loss'])
-            raise Exception("Nan loss experienced")
-        else:
-            loss.backward()
-            if num_passes_since_update == gradient_accumulation:
-                num_passes_since_update = 0.
-            # Adjust learning weights
-                optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
-            # Gather data and report
-            running_loss += loss
-            running_recons_loss += loss_out['Reconstruction_Loss']
-            running_KLD_loss += loss_out['KLD']
-            running_downstream_loss += loss_out['Downstream_Loss']
-            running_prediction_loss += loss_out['Prediction_Loss']
-
-            if i % 1000 == 0 and i != 0:
-                last_loss = running_loss.item() / 1000 # loss per batch
-                last_loss_recons = running_recons_loss.item() / 1000 # loss per batch
-                last_loss_KLD = running_KLD_loss.item() / 1000 # loss per batch
-                last_loss_downstream = running_downstream_loss.item() / 1000 # loss per batch
-                last_loss_prediction = running_prediction_loss.item() / 1000
-                print('  batch {} loss: {}'.format(i + 1, last_loss))
-                wandb.log({"KLD Loss":last_loss_KLD,"Downstream Loss":last_loss_downstream,"Reconstruction Loss":last_loss_recons,"Loss":last_loss,"Prediction Loss":last_loss_prediction})
-                running_loss = 0.
-                running_downstream_loss = 0.
-                running_KLD_loss = 0.
-                running_recons_loss = 0.
-                running_prediction_loss = 0.
-    scheduler.step()
-    return last_loss, step_total
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--data_path",
-                        type=Path,
-                        help="Path to the data folder with val_data and train_data inside.",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_raw_96"))
-    parser.add_argument("--model_path",
-                        type=Path,
-                        help="Location of the folder containing config.yaml and model.pt (if first run then model.pt will be created)",
-                        default=Path(""))
-    parser.add_argument("--values_path",
-                        type=Path,
-                        help="Location of the values that are to be predicted by the model. The values should be provided using the same indexing as the val_inds and train_inds",
-                        default=Path("/home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/qm9_molnet/gdb9.sdf.csv"))
-    parser.add_argument("--name",
-                        type=str,
-                        help="Name of WANDB run",
-                        default="Trial run")       
-    args: argparse.Namespace = parser.parse_args()
-    data_path = args.data_path
-    model_path = args.model_path
-    values_path = args.values_path
-    name = args.name
-
-    config = model_path / "config.yaml"
-    train_path = data_path / "train_data"
-    val_path = data_path / "val_data"
-    train_inds = data_path / "train_inds"
-    val_inds = data_path / "val_inds"
-
-    check_path = model_path / "model.pt"
-    inference_path = model_path / "inference"
-
-    #LOAD HYPERPARAMS#
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    config = yaml.safe_load(open(config))
-    lr_downstream = float(config['train']['learning_rate_downstream'])
-    lr_compressor = float(config['train']['learning_rate_compressor'])
-    EPOCHS = config['train']['epochs']
-    accumulation = config['train']['accumulation']
-    shuffle_buffer = config['train']['shuffle_buffer']
-    batch_size = config['train']['batch_size']
-    kld_weight = float(config['train']['kld_weight'])
-    warmup_time = float(config['train']['warmup_time'])
-    downstream_weight = config['train']['downstream_weight']
-    take_log = config['train']['take_log']
-    best_vloss = config['train']['best_loss']
-    mode = config['train']['mode']
-    gamma = config['train']['gamma']
-
-    hidden_dims = config['model']['hidden_dims']
-    num_of_downstream_heads = config['model']['num_of_downstream_heads']
-    prediction_start = config['model']['prediction_start']
-    pool_method = config['model']['pool_method']
-    token_dimension = config['model']['token_dimension']
-    num_transformer_blocks = config['model']['num_transformer_blocks']
-    num_transformer_heads = config['model']['num_transformer_heads']
-    feed_forward_ratio = config['model']['feed_forward_ratio']
-    max_input_size = config['model']['max_input_size']
-    kernel_size = config['model']['kernel_size']
-    kernel_overlap = config['model']['kernel_overlap']
-    latent_dim = config['model']['latent_dim']
-    input_channels = config['model']['input_channels']
-    reconstruct = config['model']['reconstruct']
-    num_pool_tokens = config['model']['num_pool_tokens']
-    print("Train params: ", config['train'])
-    print("Model params", config['model'])
-
-    #Define pad_collate_fn_3d based on the kernel size used by the model#
-    def rotate_batch(input: torch.Tensor):
-        rots_x = torch.randint(4,(1,)).item()
-        rots_y = torch.randint(4,(1,)).item()
-        rots_z = torch.randint(4,(1,)).item()
-        input = torch.rot90(input,k=rots_x,dims=(3,4))
-        input = torch.rot90(input,k=rots_y,dims=(2,4))
-        input = torch.rot90(input,k=rots_z,dims=(2,3))
-        return input
-
-    def center_of_charge(tensor: torch.Tensor):
-        """
-        tensor: (X, Y, Z) electron density
-        returns: (cx, cy, cz) in index coordinates
-        """
-        device = tensor.device
-        X, Y, Z = tensor.shape
-
-        grid_x = torch.arange(X, device=device)
-        grid_y = torch.arange(Y, device=device)
-        grid_z = torch.arange(Z, device=device)
-
-        xx, yy, zz = torch.meshgrid(grid_x, grid_y, grid_z, indexing="ij")
-
-        mass = tensor.sum()
-        if mass == 0:
-            # pathological but safe
-            return torch.tensor([(X-1)/2, (Y-1)/2, (Z-1)/2], device=device)
-
-        cx = (tensor * xx).sum() / mass
-        cy = (tensor * yy).sum() / mass
-        cz = (tensor * zz).sum() / mass
-
-        return torch.stack([cx, cy, cz])
-
-    def shift_to_center(tensor: torch.Tensor):
-        """
-        tensor: (X, Y, Z)
-        returns: shifted tensor with CoC at center
-        """
-        X, Y, Z = tensor.shape
-        coc = center_of_charge(tensor)
-
-        target = torch.tensor(
-            [(X - 1) / 2, (Y - 1) / 2, (Z - 1) / 2],
-            device=tensor.device,
+    def train_dataloader(self):
+        return DataLoader(
+            self.train_dataset,
+            batch_size=self.batch_size,
+            num_workers=12,
+            pin_memory=True,
+            persistent_workers=False,
+            prefetch_factor=8,
+            collate_fn=self.pad_collate_fn_3d
         )
 
-        shift = torch.round(target - coc).to(torch.int64)
-
-        return torch.roll(
-            tensor,
-            shifts=tuple(shift.tolist()),
-            dims=(0, 1, 2),
+    def val_dataloader(self):
+        return DataLoader(
+            self.val_dataset,
+            batch_size=self.batch_size,
+            num_workers=12,
+            pin_memory=True,
+            persistent_workers=False,
+            prefetch_factor=8,
+            collate_fn=self.pad_collate_fn_3d
         )
 
-    def pad_collate_fn_3d(batch, kernel_size = kernel_size, rotate: bool = True):
+    def pad_collate_fn_3d(self, batch):
         """
         batch: list of tensors with shape (X_i, Y_i, Z_i)
 
         returns:
-            out:              (B, 1, X, Y, Z)
-            key_padding_mask: (B, N, 1)
-            padding_mask:     (B, 1, X, Y, Z)
+            out: (B, 1, S, S, S) cubic tensor
+            indices
         """
 
         # ----------------------------------------------------
         # 1) CoC-center first (no padding yet)
         # ----------------------------------------------------
-        centered = [shift_to_center(t[0]) for t in batch]
+        pad_x = round(random.random()*(self.kernel_size-1))
+        pad_y = round(random.random()*(self.kernel_size-1))
+        pad_z = round(random.random()*(self.kernel_size-1))
+        centered = [F.pad(t[0],(pad_x,0,pad_y,0,pad_z,0)) for t in batch]
+        
+        # centered = [shift_to_center(t[0]) for t in batch]
         indices = [data[1] for data in batch]
 
         B = len(centered)
         device = centered[0].device
         dtype = centered[0].dtype
-        K = kernel_size
+        K = self.kernel_size
 
         # ----------------------------------------------------
-        # 2) Find padded batch size (divisible by K)
+        # 2) Determine cubic size
         # ----------------------------------------------------
         max_x = max(t.shape[0] for t in centered)
         max_y = max(t.shape[1] for t in centered)
         max_z = max(t.shape[2] for t in centered)
 
+        cube_size = max(max_x, max_y, max_z)
+
         def make_divisible(D):
             return D + (K - D % K) % K
 
-        max_x = make_divisible(max_x)
-        max_y = make_divisible(max_y)
-        max_z = make_divisible(max_z)
+        cube_size = make_divisible(cube_size)
 
         # ----------------------------------------------------
-        # 3) Pad samples symmetrically
+        # 3) Allocate cubic batch tensor
         # ----------------------------------------------------
-        out = torch.zeros((B, 1, max_x, max_y, max_z),
+        out = torch.zeros((B, 1, cube_size, cube_size, cube_size),
                         device=device, dtype=dtype)
 
+        # ----------------------------------------------------
+        # 4) Symmetric padding (centre-preserving)
+        # ----------------------------------------------------
         for i, t in enumerate(centered):
             X, Y, Z = t.shape
-            px = (max_x - X) // 2
-            py = (max_y - Y) // 2
-            pz = (max_z - Z) // 2
+
+            px = (cube_size - X) // 2
+            py = (cube_size - Y) // 2
+            pz = (cube_size - Z) // 2
 
             out[i, 0,
                 px:px + X,
                 py:py + Y,
                 pz:pz + Z] = t
 
-        # ----------------------------------------------------
-        # 4) Apply rotation BEFORE mask construction
-        # ----------------------------------------------------
-        if rotate:
-            out = rotate_batch(out)
+        return out, indices
 
-        # ----------------------------------------------------
-        # 5) Build padding_mask (voxel-level)
-        # ----------------------------------------------------
-        padding_mask = (out == 0)
 
-        # ----------------------------------------------------
-        # 6) Build key_padding_mask (kernel-level)
-        # ----------------------------------------------------
-        blocks = out.reshape(
-            B, 1,
-            max_x // K, K,
-            max_y // K, K,
-            max_z // K, K
+# =========================
+# Lightning Model
+# =========================
+class ANNEELightning(pl.LightningModule):
+    def __init__(self, config, prediction_values, prev_path):
+        super().__init__()
+        self.save_hyperparameters()
+
+        self.missing_keys = set()
+
+        self.config = config
+        self.prediction_values = prediction_values
+
+        # --- model init ---
+
+        kld_weight = float(config['train']['kld_weight'])
+        downstream_weight = config['train']['downstream_weight']
+        mode = config['train']['mode']
+
+        hidden_dims = config['model']['hidden_dims']
+        pool_method = config['model']['pool_method']
+        token_dimension = config['model']['token_dimension']
+        num_transformer_blocks = config['model']['num_transformer_blocks']
+        num_transformer_heads = config['model']['num_transformer_heads']
+        feed_forward_ratio = config['model']['feed_forward_ratio']
+        kernel_size = config['model']['kernel_size']
+        kernel_overlap = config['model']['kernel_overlap']
+        latent_dim = config['model']['latent_dim']
+        input_channels = config['model']['input_channels']
+        num_pool_tokens = config['model']['num_pool_tokens']
+        project = config['model']['project']
+        num_of_downstream_heads=config['model']['num_of_downstream_heads']
+
+        self.trans_model = ANNEEForm(activation_function=torch.nn.Tanh(),
+        latent_dim=latent_dim*num_pool_tokens,
+        num_transformer_blocks=num_transformer_blocks,
+        num_transformer_heads=num_transformer_heads,
+        num_pool_tokens=num_pool_tokens,
+        feed_forward_ratio=feed_forward_ratio,
+        kernel_size=kernel_size,
+        token_dimension=token_dimension,
+        kernel_overlap = kernel_overlap,
+        pool_method=pool_method,
+        input_channels=input_channels)
+
+        self.model = DownstreamPredictor(self.trans_model,
+            hidden_dims = hidden_dims,
+            num_of_downstream_heads = num_of_downstream_heads,
+            latent_dimension = latent_dim,
+            downstream_weight = downstream_weight,
+            pool_method = pool_method,
+            project=project)
+
+        if prev_path is not None:
+            self.model.load_state_dict(torch.load(prev_path,weights_only=True))
+
+        # --- hyperparams ---
+        self.lr_downstream = float(config['train']['learning_rate_downstream'])
+        self.lr_compressor = float(config['train']['learning_rate_compressor'])
+        self.gamma = config['train']['gamma']
+        self.kernel_size = config['model']['kernel_size']
+        self.contrastive_temperature = config['train']['contrastive_temperature']
+        self.project = config['model']['project']
+        self.contrastive_loss = config['train']['contrastive_loss']
+
+    # =========================
+    # Forward
+    # =========================
+    def forward(self, x, key_padding_mask, aug):
+        return self.model(x, key_padding_mask, aug)
+
+    # =========================
+    # InfoNCE (unchanged)
+    # =========================
+    def info_nce_loss(self, z, temperature=0.1):
+        B = z.shape[1]
+        z = z.reshape(2 * B, -1)
+        z = F.normalize(z, dim=1)
+        sim = torch.matmul(z, z.T)
+
+        mask = torch.eye(2 * B, device=z.device).bool()
+        sim.masked_fill_(mask, -1e9)
+
+        pos = torch.arange(B, device=z.device)
+        pos = torch.cat([pos + B, pos])
+
+        logits = sim / temperature
+        return F.cross_entropy(logits, pos)
+
+    # =========================
+    # BCE loss
+    # =========================
+    def bce_contrastive_loss(self, z):
+
+        B = z.shape[1]
+
+        z = z.reshape(2 * B, -1)
+        z = F.normalize(z, dim=1)
+
+        sim = torch.matmul(z, z.T)
+
+        # Remove self-similarity
+        mask = torch.eye(2 * B, device=z.device).bool()
+
+        # Binary targets
+        targets = torch.zeros_like(sim)
+
+        idx = torch.arange(B, device=z.device)
+
+        targets[idx, idx + B] = 1
+        targets[idx + B, idx] = 1
+
+        # Remove diagonal entries
+        sim = sim[~mask]
+        targets = targets[~mask]
+
+        loss = F.binary_cross_entropy_with_logits(sim, targets)
+
+        return loss
+
+    # =========================
+    # Training Step
+    # =========================
+    def training_step(self, batch, batch_idx):
+        data, indices = batch
+        indices = torch.tensor(indices)
+        data = torch.abs(data)
+
+        latent_projections = []
+        total_loss = 0
+
+        #Cycles twice to allow for contrastive learning#
+
+        for _ in range(2):
+            rot, padding_mask, key_padding_mask = self.rotate_and_mask_data(data, self.kernel_size)
+
+            pred_vals = self.prediction_values[indices]
+
+            output, input, predictions, latent_vector, _ = self.model(
+                rot, key_padding_mask, self.config['train']['aug']
+            )
+
+            if self.project:
+                latent_projections.append(self.model.project(latent_vector))
+            else:
+                latent_projections.append(latent_vector)
+
+            output_max = output.amax(dim=(-3,-2,-1), keepdim=True)
+            output = torch.abs(output) / output_max.clamp(min=1e-14)
+            #NORMALIZATION VIA DIVISION BY MAXIMUM#
+            input_max = input.amax(dim=(-3,-2,-1), keepdim=True)
+            input = torch.abs(input) / input_max.clamp(min=1e-14)
+
+            loss_dict = self.model.loss_function(
+                output, input,
+                pred_vals, predictions,
+                padding_mask, key_padding_mask, latent_vector
+            )
+
+            total_loss += loss_dict['loss']
+
+        latent_projections = torch.stack(latent_projections)
+        if self.contrastive_loss == "InfoNCE":
+            info_nce = self.info_nce_loss(latent_projections, temperature=self.contrastive_temperature)
+            self.log("Info NCE Loss", info_nce.detach(), sync_dist=True)
+            total_loss += info_nce
+        if self.contrastive_loss == "BCE":
+            bce = self.bce_contrastive_loss(latent_projections)
+            self.log("BCE Loss", bce.detach(), sync_dist=True)
+            total_loss += bce
+        if self.contrastive_loss == "MyFunction":
+            my_loss = F.mse_loss(latent_projections[0],latent_projections[1])
+            self.log("My Function Loss", my_loss.detach(), sync_dist=True)
+            total_loss += my_loss
+
+        # logging
+        self.log("Loss", total_loss.detach(), prog_bar=True, sync_dist=True)  
+        self.log("Prediction Loss", loss_dict['Prediction_Loss'].detach())
+        self.log("Reconstruction Loss", loss_dict['Reconstruction_Loss'].detach())
+        self.log("Pretrained Loss", loss_dict["first_loss"].detach())
+        self.log("Finetune Loss", loss_dict["last_loss"].detach())
+
+        return total_loss
+
+    # =========================
+    # Validation Step
+    # =========================
+    def validation_step(self, batch, batch_idx):
+        data, indices = batch
+        indices = torch.tensor(indices)
+        data = torch.abs(data)
+
+        rot, padding_mask, key_padding_mask = self.rotate_and_mask_data(data, self.kernel_size)
+        pred_vals = self.prediction_values[indices]
+
+        output, input, predictions, latent_vector, _ = self.model(
+            rot, key_padding_mask, aug=0
         )
 
+        output_max = output.amax(dim=(-3,-2,-1), keepdim=True)
+        output = torch.abs(output) / output_max.clamp(min=1e-14)
+        #NORMALIZATION VIA DIVISION BY MAXIMUM#
+        input_max = input.amax(dim=(-3,-2,-1), keepdim=True)
+        input = torch.abs(input) / input_max.clamp(min=1e-14)
 
-        block_charge = blocks.sum(dim=(1, 3, 5, 7))
-        key_padding_mask = (block_charge == 0)
+        loss_dict = self.model.loss_function(
+            output, input,
+            pred_vals, predictions,
+            padding_mask, key_padding_mask, latent_vector
+        )
+
+        self.log("val_loss", loss_dict['loss'], sync_dist=True)
+        self.log("val_loss_pred", loss_dict['Prediction_Loss'], sync_dist=True)
+
+
+    # =========================
+    # Optimizers
+    # =========================
+    def configure_optimizers(self):
+        high_lr_downstream_params = []
+        normal_lr_downstream_params = []
+        compressor_params = []
+        for name, param in self.named_parameters():
+            if not param.requires_grad:
+                continue
+            
+            if name in self.model.pretrained.parameters():
+                compressor_params.append(param)
+            elif name in self.missing_keys:
+                high_lr_downstream_params.append(param)
+            else:
+                normal_lr_downstream_params.append(param)
+
+        print(f"Normal LR params: {sum(p.numel() for p in normal_lr_downstream_params):,}")
+        print(f"High LR params:   {sum(p.numel() for p in high_lr_downstream_params):,}")
+        print(f"Compressor Params:   {sum(p.numel() for p in compressor_params):,}")
+        optimizer = torch.optim.AdamW([
+            {"params": compressor_params, "lr": self.lr_compressor},
+            {"params": normal_lr_downstream_params, "lr": self.lr_downstream},
+            {"params": high_lr_downstream_params, "lr": self.lr_downstream*100}
+        ])
+
+        scheduler = ExponentialLR(optimizer, gamma=self.gamma)
+
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": scheduler
+        }
+
+    # =========================
+    # rotate + mask (reuse yours)
+    # =========================
+
+    def sample_uniform_euler(self, device):
+        """
+        Uniformly sample 3D rotations on SO(3),
+        returning Euler angles compatible with
+        your downstream RX @ RY @ RZ implementation.
+        """
+
+        u1 = torch.rand(1, device=device)
+        u2 = torch.rand(1, device=device)
+        u3 = torch.rand(1, device=device)
+
+        # Uniform quaternion sampling (Shoemake)
+        qx = torch.sqrt(1 - u1) * torch.sin(2 * math.pi * u2)
+        qy = torch.sqrt(1 - u1) * torch.cos(2 * math.pi * u2)
+        qz = torch.sqrt(u1) * torch.sin(2 * math.pi * u3)
+        qw = torch.sqrt(u1) * torch.cos(2 * math.pi * u3)
+
+        # Quaternion -> Euler conversion
+        # Compatible with RX @ RY @ RZ convention
+
+        t0 = 2.0 * (qw * qx + qy * qz)
+        t1 = 1.0 - 2.0 * (qx * qx + qy * qy)
+        theta = torch.atan2(t0, t1)
+
+        t2 = 2.0 * (qw * qy - qz * qx)
+        t2 = torch.clamp(t2, -1.0, 1.0)
+        phi = torch.asin(t2)
+
+        t3 = 2.0 * (qw * qz + qx * qy)
+        t4 = 1.0 - 2.0 * (qy * qy + qz * qz)
+        psi = torch.atan2(t3, t4)
+
+        return theta[0], phi[0], psi[0]
+
+    def rotate_and_mask_data(self, data, kernel_size):
+        """
+        Flow:
+            original → cubic pad
+            rotated  → cubic pad (same size)
+            model processes rotated
+            loss computed vs original
+        """
+
+        # ----------------------------------------------------
+        # 1) Original (non-rotated)
+        # ----------------------------------------------------
+        B, _, X, Y, Z = data.shape
+        device = data.device
+
+        # ----------------------------------------------------
+        # 2) Rotated version
+        # ----------------------------------------------------
+        theta, phi, psi = self.sample_uniform_euler(device)
+        rot = self.rotate_batch(data.float(),theta,phi,psi,B,device).to(torch.bfloat16)
+        rot = data
+        B,_,X,Y,Z = rot.shape
+        K = kernel_size
+
+        # ----------------------------------------------------
+        # 6) padding_mask (voxel-level)
+        #     Based ONLY on original tensor
+        # ----------------------------------------------------
+        #CHANGED
+        padding_mask = (rot == 0)
+
+        def block_empty(t):
+            blocks = t.reshape(
+                B, 1,
+                X // K, K,
+                Y // K, K,
+                Z // K, K
+            )
+            block_charge = blocks.sum(dim=(1, 3, 5, 7))
+            return (block_charge == 0)
+
+        rot_empty = block_empty(rot)
+
+        # True iff BOTH are empty
+        #CHANGED
+        key_padding_mask = rot_empty
         key_padding_mask = key_padding_mask.view(B, -1)
 
-        return out, indices, key_padding_mask, padding_mask
-    #LOAD MODELS#
-    trans_model = ANNEEForm(mode=mode,
-    activation_function=torch.nn.Tanh(),latent_dim=latent_dim*num_pool_tokens,kld_weight=kld_weight,num_transformer_blocks=num_transformer_blocks,
-    num_transformer_heads=num_transformer_heads,num_pool_tokens=num_pool_tokens,feed_forward_ratio=feed_forward_ratio,kernel_size=kernel_size,
-    token_dimension=token_dimension,kernel_overlap = kernel_overlap, device=device,pool_method=pool_method,input_channels=input_channels).to(device)
+        return rot, padding_mask, key_padding_mask
 
-    model = DownstreamPredictor(trans_model,
-                 hidden_dims = hidden_dims,
-                 num_of_downstream_heads = num_of_downstream_heads,
-                 latent_dimension = latent_dim*65,
-                 kld_weight = kld_weight,
-                 downstream_weight = downstream_weight,
-                 pool_method = pool_method,
-                 device = device,
-                 mode = mode).to(device)
+    def get_rot_mat(self, theta,phi,psi,batch_size,device):
+        tens1 = torch.tensor(1).to(device)
+        tens0 = torch.tensor(0).to(device)
+        theta = theta.to(device)
+        psi = psi.to(device)
+        phi = phi.to(device)
+        RX = torch.stack([
+                        torch.stack([tens1, tens0, tens0]),
+                        torch.stack([tens0, torch.cos(theta), -torch.sin(theta)]),
+                        torch.stack([tens0, torch.sin(theta), torch.cos(theta)])]).reshape(3,3).to(device)
 
-    if check_path.exists():
-        model.load_state_dict(torch.load(check_path, weights_only=True, map_location=device),strict = False)
-        print("Loaded model from checkpoint (FORMER)")
-    else:
-        print("No existing checkpoint found, loaded new model")
+        RY = torch.stack([
+                        torch.stack([torch.cos(phi), tens0, torch.sin(phi)]),
+                        torch.stack([tens0, tens1, tens0]),
+                        torch.stack([-torch.sin(phi), tens0, torch.cos(phi)])]).reshape(3,3).to(device)
 
-    dataset_values = torch.zeros(0,num_of_downstream_heads)
+        RZ = torch.stack([
+                        torch.stack([torch.cos(psi), -torch.sin(psi), tens0]),
+                        torch.stack([torch.sin(psi), torch.cos(psi), tens0]),
+                        torch.stack([tens0, tens0, tens1])]).reshape(3,3).to(device)
+        rot_mat = torch.mm(RX,RY)
+        rot_mat = torch.mm(rot_mat,RZ)
+        return F.pad(rot_mat,(0,1,0,0)).repeat(batch_size,1,1)
 
-    with open(values_path, "r") as file:
-        reader = csv.reader(file)
-        for i,line in enumerate(reader):
-            if i == 0:
-                continue
-            line = torch.tensor([float(value) for j, value in enumerate(line) if j > prediction_start+3 and j <= prediction_start+3+num_of_downstream_heads]).unsqueeze(0)
-            dataset_values = torch.cat((dataset_values,torch.tensor(line)))
-    values = []
-    for i in range(num_of_downstream_heads):
-        val_set = torch.tensor([value[i] for value in dataset_values])
-        val_set = val_set-torch.min(val_set)
-        values.append(val_set/torch.max(val_set))
+    def rotate_batch(self,batch,theta,phi,psi,batch_size,device):
+        rot_mat = self.get_rot_mat(theta,phi,psi,batch_size,device)
+        norm_grid = F.affine_grid(rot_mat,batch.size(),align_corners=False)
+        rotated_mat = F.grid_sample(batch,norm_grid,mode='bilinear',align_corners=False,padding_mode="border")
+        return rotated_mat
+
+
+# =========================
+# MAIN
+# =========================
+if __name__ == "__main__":
     
-    prediction_values = []
-    for i in range(values[0].shape[0]):
-        prediction_values.append(torch.tensor([value[i] for value in values]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data_path",
+                        type=Path,
+                        help="Path to the data folder with val_data and train_data inside.",)
+    parser.add_argument("--orig_model_path",
+                        type=Path,
+                        help="Location of original model if exists",)
+    parser.add_argument("--checkpoint_path",
+                        type=Path,
+                        help="Location of lightning checkpoint if exists",)
+    parser.add_argument("--config_path",
+                        type=Path,
+                        help="Location of model folder",)
+    parser.add_argument("--values_path",
+                        type=Path,
+                        help="Location of the values that are to be predicted by the model. The values should be provided using the same indexing as the val_inds and train_inds",)
+    parser.add_argument("--name",
+                        type=str,
+                        help="Name of the project when placed onto wandb",
+                        default="Experiment")
+    args: argparse.Namespace = parser.parse_args()
+    data_path = args.data_path
+    config_path = args.config_path
+    orig_model_path = args.orig_model_path
+    values_path = args.values_path
+    checkpoint_path = args.checkpoint_path
+    name = args.name
 
-    prediction_values = torch.cat(prediction_values,dim=0).to(device)
-    prediction_values = prediction_values.view(-1,num_of_downstream_heads)
+    if not checkpoint_path.exists():
+        checkpoint_path = None
+        print("No Checkpoint Found at checkpoint_path, loaded new model", flush=True)
 
-    optimizer = torch.optim.AdamW([{"params" : model.pretrained.parameters(), "lr":lr_compressor},
-                                              {"params" : model.prediction_heads.parameters(), "lr":lr_downstream}])
+    config = config_path / "config.yaml"
+    train_path = data_path / "train_data"
+    val_path = data_path / "val_data"
 
-    scheduler = torch.optim.lr_scheduler.ExponentialLR(optimizer,gamma=gamma)
+    lustre_ckpt_dir = config_path / "checkpoints"
+    lustre_ckpt_dir.mkdir(parents=True,exist_ok=True)
 
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    epoch_number = 0
+    config = yaml.safe_load(open(config))
 
-    wandb.login()
-    wandb.init(project="ANNEE-Form", config={"learning_rate":[lr_downstream,lr_compressor],"epochs":EPOCHS}, name=name)
+    local_root = Path(os.environ["TMPDIR"])
+    log_dir = local_root / "logs"
+    log_dir.mkdir(parents=True,exist_ok=True)
 
-    step_total = 0
+    num_of_downstream_heads = config['model']['num_of_downstream_heads']
 
-    training_data_base = IndexedDataset(train_path,train_inds)
-    validation_data_base = IndexedDataset(val_path,val_inds)
+    # ---- prediction values ----
+    df = pd.read_csv(values_path)
 
-    for epoch in range(EPOCHS):
-        training_data = ShuffleBufferDataset(
-            training_data_base,
-            buffer_size=shuffle_buffer,  # tune this
-            seed=epoch      # or set per-epoch
-        )
+    cols = df.columns.tolist()
+    cols_to_use = cols[4:4+num_of_downstream_heads]
+    maxes = []
+    mins = []
+    for col in cols_to_use:
+        minimum = min(df[col])
+        mins.append(minimum)
+        maxes.append(max(df[col]-minimum))
 
-        validation_data = ShuffleBufferDataset(
-            validation_data_base,
-            buffer_size=shuffle_buffer,  # tune this
-            seed=epoch        # or set per-epoch
-        )
+    torch.set_float32_matmul_precision('high')
 
-        training_loader = CreateDataLoader(training_data,batch_size)
-        validation_loader = CreateDataLoader(validation_data,batch_size)
-        #LOAD DATASETS#
-        print('EPOCH {}:'.format(epoch_number + 1), flush=True) 
+    qm9_vals = []
+    for row in df.iterrows():
+        append_val = []
+        append_val_raw = []
+        for i, col in enumerate(cols_to_use):
+            append_val.append((row[1][col]-mins[i])/maxes[i])
+        qm9_vals.append(append_val)
+    prediction_values = torch.FloatTensor(qm9_vals)
 
-        # Make sure gradient tracking is on, and do a pass over the data
-        model.train(True)
-        avg_loss, step_total = train_one_epoch(epoch_number+1,step_total,accumulation)
+    # ---- DataModule ----
+    dm = ANNEEDataModule(
+        train_path=train_path,
+        val_path=val_path,
+        batch_size=config['train']['batch_size'],
+        kernel_size=config['model']['kernel_size']
+    )
 
-        running_vloss = 0.0
-        # Set the model to evaluation mode, disabling dropout and umath.sing population
-        # statistics for batch normalization.
-        model.eval()
-        # Disable gradient computation and reduce memory consumption.
-        with torch.no_grad():
-            for i, vindexed_data in enumerate(validation_loader):
-                vdata = torch.abs(vindexed_data[0]).to(device)
+    model = ANNEELightning(config, prediction_values, prev_path = orig_model_path)
 
-                vindices = vindexed_data[1]
-                vkey_padding_mask = vindexed_data[2].to(device)
-                vpadding_mask = vindexed_data[3].to(device)
+    #LOAD AS MUCH OF CHECKPOINT AS POSSIBLE, WILL LOG ANY MISMATCHES
 
-                eps = 1e-12
-                if take_log:
-                    vdata = torch.log(vdata.clamp(min=eps))
+    if checkpoint_path is not None:
+        ckpt = torch.load(checkpoint_path)
+        old_state = ckpt['state_dict']
 
-                    # Safe normalization
-                    data_min = vdata.amin(dim=(-3,-2,-1), keepdim=True)
-                    vdata = vdata - data_min
+        new_state = model.state_dict()
+        skipped = []
 
-                data_max = vdata.amax(dim=(-3,-2,-1), keepdim=True)
-                vdata = vdata / data_max.clamp(min=eps)
+        compatible = {}
 
-                if is_bad_batch(vdata,vkey_padding_mask,vpadding_mask):
-                    print("BAD BATCH")
-                    print(i,flush=True)
-                    print("Nan: ", True in torch.isnan(vdata))
-                    print("Inf, ", True in torch.isinf(vdata))
-                    continue
+        for k, v in old_state.items():
 
-                if input_channels == 2:
-                    mask = torch.sigmoid(70 * (vdata - 0.9*torch.max(vdata)))
-                    #input_mat = input_mat * mask
-                    ed = vdata * (1 - mask)
-                    ed = ed + mask * torch.max(ed)
-                    cusps = vdata * mask
-                    vdata = torch.cat((ed,cusps),dim=1)
+            if k not in new_state:
+                skipped.append((k, "missing"))
+                continue
 
-                with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
-                    vpred_vals = prediction_values[vindices]
-                    voutput, vinput, vmu, vlog_var, vpredictions, vlatent_vector, vtokens = model(vdata,vkey_padding_mask)
-                # Compute the loss and its gradients
-                    vloss = model.loss_function(voutput, vinput, vmu, vlog_var, vpred_vals, vpredictions, vpadding_mask, vkey_padding_mask, vlatent_vector)
+            if v.shape != new_state[k].shape:
+                skipped.append((k, (v.shape, new_state[k].shape)))
+                continue
 
-                    running_vloss += vloss['loss']
-        avg_vloss = running_vloss / (i + 1)
-        # Log the running loss averaged per batch
-        # for both training and validation
-        wandb.log({"AVG Loss":avg_loss,"AVG Validation Loss":avg_vloss})
+            compatible[k] = v
 
-        # Track best performance, and save the model's state
-        if avg_vloss < best_vloss:
-            best_vloss = avg_vloss
-            config['train']['best_loss'] = avg_vloss.item()
-            torch.save(model.state_dict(), check_path)
-            print(epoch_number, flush=True)
-            print("SAVED", flush=True)
-        config['train']['learning_rate_downstream'] = optimizer.param_groups[1]['lr']
-        config['train']['learning_rate_compressor'] = optimizer.param_groups[0]['lr']
-        with open("config.yaml","w") as outfile:
-            yaml.dump(config,outfile)
-        epoch_number += 1
-    wandb.finish()
+        print("Skipped keys:")
+        for item in skipped:
+            print(item)
 
-#EXECUTION COMMAND: python scripts/train.py --checkpoint_path /home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-Form12/model.pt --train_path /home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/TransformerModels/ANNEE-Form12/config.yaml --validation_path /home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/data/Matrices_64/val_data --name "First Trial" --config /home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Downstream_CLS/config.yaml --model /home/eb883/rds/rds-mphil-rkVIP0ZCj0k/ellis/annee/annee/runs/Downstream_CLS/model.pt
+        missing, unexpected = model.load_state_dict(compatible, strict=False)
+
+        model.missing_keys = set(missing)
+
+        print("Missing keys after load:")
+        for k in missing:
+            print(k)
+
+        print("Unexpected keys after load:")
+        for k in unexpected:
+            print(k)
+
+    # ---- WandB Logger ----
+    wandb_logger = pl.loggers.WandbLogger(
+        project="AblationStudies",
+        name=name,
+        save_dir=str(log_dir)
+    )
+
+    slurm_job_id = os.environ.get("SLURM_JOB_ID", "local")
+
+    num_nodes = int(os.environ.get("SLURM_JOB_NUM_NODES"))
+
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=str(lustre_ckpt_dir),
+        filename=f"job_{slurm_job_id}" + "-{epoch:02d}-{step}",
+        save_top_k=10,
+        monitor="val_loss_pred",
+        mode="min",
+        save_last=True,
+        enable_version_counter=True
+    )
+
+    print("RANK:", os.environ.get("SLURM_PROCID"))
+    print("CUDA_VISIBLE_DEVICES:", os.environ.get("CUDA_VISIBLE_DEVICES"))
+    print("CUDA AVAILABLE:", torch.cuda.is_available())
+    print("CUDA COUNT:", torch.cuda.device_count())
+
+    # ---- Trainer ----
+    trainer = pl.Trainer(
+        accelerator="gpu",
+        devices=torch.cuda.device_count(),
+        num_nodes=num_nodes,
+        strategy="ddp",
+        precision="bf16-mixed",
+        max_epochs=config['train']['epochs'],
+        logger=wandb_logger,
+        log_every_n_steps=200,
+        enable_checkpointing=False,
+        callbacks=[checkpoint_callback]
+    )
+
+    if config['train']['new_params']:
+        trainer.fit(model, dm)
+    else:
+        trainer.fit(model, dm, ckpt_path=checkpoint_path, weights_only=False)

@@ -1,0 +1,33 @@
+model:
+  feed_forward_ratio: 2
+  hidden_dims:
+  - 512
+  - 128
+  input_channels: 1
+  kernel_overlap: 2
+  kernel_size: 24
+  latent_dim: 512
+  max_input_size: 128
+  num_of_downstream_heads: 12
+  num_pool_tokens: 1
+  num_transformer_blocks: 12
+  num_transformer_heads: 8
+  pool_method: CLS
+  prediction_start: 0
+  token_dimension: 512
+  project : false
+train:
+  accumulation: 1
+  aug: 5
+  batch_size: 16
+  downstream_weight: 1
+  epochs: 1000
+  gamma: 0.99
+  learning_rate_compressor: 0.000005
+  learning_rate_downstream: 0.000001
+  take_log: false
+  warmup_time: 1
+  contrastive_temperature : 100
+  new_params : true
+  contrastive_loss : "InfoNCE"
+

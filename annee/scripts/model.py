@@ -2,490 +2,7 @@ import torch
 from torch import nn
 from torch.nn import functional as f
 import math
-from positional_encodings.torch_encodings import PositionalEncodingPermute3D, Summer
 import random
-
-class LogVAE(nn.Module):
-
-
-    def __init__(self,
-                 in_channels: int,
-                 latent_dim: int,
-                 mat_dim: int,
-                 kld_weight: float,
-                 loss_type: str = "Normal",
-                 hidden_dims: list = None,
-                 diff_weight: float = 0.,
-                 activation_function = nn.LeakyReLU(),
-                 pool_kernel_dims: list = None,
-                 **kwargs) -> None:
-        """
-        The initialisation for the VAE.
-        in_channels : Number of input channels to model (typically 1)
-
-        latent_dim : Dimensionality of latent space vectors mu and log_var. 1024 has been found to be  good fit
-
-        mat_dim : The dimensions of the input tensor, here 64 is one of the only usable dimensions to allow proper recontsruction
-
-        loss_type : Defines what operations to use before loss. (Normal is nothing). SQRT is square rooting
-
-        hidden_dims : List of length 5 defining the dimensions of the hidden layers for the convolution and deconvolution layers, e.g. [a,b,c,d,e]
-        
-        diff_weight : The weighting to put on the differential loss term in the loss funciton - if 0 then none, if v. large then model would learn 
-        to reconstruct differential rather than raw value
-        
-        activation_function : What activation function to use on each layer. Final layer does have one as output is between 0 and 1
-
-        pool_kernel_dims : Size of kernel cubes to use in the final smoothing step - bigger = larger box to average over. MUST BE ODD NUMBERS!!
-        """
-        super(LogVAE, self).__init__()
-        self.anneal = 0
-        self.latent_dim = latent_dim
-        self.mat_dim = mat_dim
-        self.kld_weight = kld_weight
-        self.loss_type = loss_type
-        self.diff_weight = diff_weight
-        self.hidden_dims = hidden_dims
-        self.activation_function = activation_function
-        self.pool_kernel_dims = pool_kernel_dims
-        modules = []
-        # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 64!! ##
-        modules.append(nn.Sequential(
-            nn.Conv3d(in_channels, out_channels=hidden_dims[0],kernel_size= 6, stride= 1),
-            LayerNormLast(hidden_dims[0]),
-            self.activation_function))
-        #^ OUTPUT Bxh[0]x59x59x59
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 5, stride= 1),
-            LayerNormLast(hidden_dims[1]),
-            self.activation_function))
-        #^ OUTPUT Bxh[1]x55x55x55
-        self.enc1 = nn.Sequential(*modules)
-        modules = []
-        self.pool1 = nn.Sequential(
-            nn.Conv3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 4, stride=3),
-            LayerNormLast(hidden_dims[2]),
-            self.activation_function)
-        #^ OUTPUT Bxh[1]x18x18x18
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 5, stride= 1),
-            LayerNormLast(hidden_dims[3]),
-            self.activation_function))
-        #^ OUTPUT Bxh[2]x14x14x14
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 5, stride= 1),
-            LayerNormLast(hidden_dims[4]),
-            self.activation_function))
-        #^ OUTPUT Bxh[4]x10x10x10
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[4],out_channels=hidden_dims[5],kernel_size = 2, stride=2),
-            LayerNormLast(hidden_dims[5]),
-            self.activation_function))
-        #^ OUTPUT Bxh[4]x5x5x5
-        self.enc2 = nn.Sequential(*modules)
-        self.fc_mu = nn.Linear(hidden_dims[-1]*5**3, latent_dim)
-        self.fc_var = nn.Linear(hidden_dims[-1]*5**3, latent_dim)
-
-        # Build Decoder
-        modules = []
-
-        self.decoder_input = nn.Linear(latent_dim, hidden_dims[-1] * 5**3)
-
-        hidden_dims.reverse()
-
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 2, stride= 2),
-            LayerNormLast(hidden_dims[1]),
-            self.activation_function))
-        #^ OUTPUT Bxh[0]x10x10x10
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[1],out_channels=hidden_dims[2],kernel_size = 5, stride=1),
-            LayerNormLast(hidden_dims[2]),
-            self.activation_function))
-        #^ OUTPUT Bxh[1]x14x14x14
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[2],out_channels=hidden_dims[3],kernel_size = 5, stride=1),
-            LayerNormLast(hidden_dims[3]),
-            self.activation_function))
-        #^ OUTPUT Bxh[3]x18x18x18
-        self.dec1 = nn.Sequential(*modules)
-        self.unpool1 = nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[3], out_channels=hidden_dims[4],kernel_size= 4, stride= 3),
-            LayerNormLast(hidden_dims[4]),
-            self.activation_function)
-        #^ OUTPUT Bxh[3]x55x55x55
-        modules = []
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[4], out_channels=hidden_dims[5],kernel_size= 5, stride= 1),
-            LayerNormLast(hidden_dims[5]),
-            self.activation_function))
-        #^ OUTPUT Bxh[4]x59x59x59
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[5],out_channels=1,kernel_size = 6, stride=1),
-            LayerNormLast(1),
-            self.activation_function))
-        #^ OUTPUT Bx1x6x64x64
-        self.dec2 = nn.Sequential(*modules)
-    def encode(self, input: torch.Tensor) -> list[torch.Tensor]:
-        """
-        Encodes the input by passing through the encoder network
-        and returns the latent codes.
-        :param input: (Tensor) Input tensor to encoder [N x C x H x W]
-        :return: (Tensor) List of latent codes
-        """
-        encode1 = self.enc1(input)
-        encode2 = self.pool1(encode1)
-        result = self.enc2(encode2)
-        result = torch.flatten(result, start_dim=1)
-        # Split the result into mu and var components
-        # of the latent Gaussian distribution
-        mu = self.fc_mu(result)
-        log_var = self.fc_var(result)
-        log_var = torch.clamp(log_var, max = 10)
-        return [mu, log_var]
-
-    def decode(self, z: torch.Tensor) -> torch.Tensor:
-        """
-        Maps the given latent codes
-        onto the image space.
-        :param z: (Tensor) [B x D]
-        :return: (Tensor) [B x C x H x W]
-        """
-        result = self.decoder_input(z)
-        result = result.view(-1, self.hidden_dims[0], 5, 5, 5)
-        decode1 = self.dec1(result)
-        decode2 = self.unpool1(decode1)
-        result = self.dec2(decode2)
-        return result
-
-    def avg_pool(self,input_mat,kernel_size):
-        """
-        input_mat : matrix to transform
-        kernel_size : size of one side of cubic "box" within which the averages are calculated (must be odd number)
-        This function is to ensure a smooth density is outputted to aid with learning, we have found without it
-        an oscillatory function is produced that slightly hinders visualisation and learning.
-        """
-        pool_layer = nn.AvgPool3d(kernel_size,1,0)
-        pad_amount = int((kernel_size-1)/2)
-        mat_trans = f.pad(input_mat,(pad_amount,pad_amount,pad_amount,pad_amount,pad_amount,pad_amount),mode="replicate")
-        mat_trans=pool_layer(mat_trans)
-        return mat_trans
-
-    def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
-        """
-        Reparameterization trick to sample from N(mu, var) from
-        N(0,1).
-        :param mu: (Tensor) Mean of the latent Gaussian [B x D]
-        :param logvar: (Tensor) Standard deviation of the latent Gaussian [B x D]
-        :return: (Tensor) [B x D]
-        """
-        std = torch.exp(0.5 * logvar)
-        eps = torch.randn_like(std)
-        return eps * std + mu
-
-    def smooth(self, input: torch.Tensor) -> torch.Tensor:
-        if self.pool_kernel_dims is not None:
-            for kernel in self.pool_kernel_dims:
-                input = self.avg_pool(input,kernel)
-        return input
-    
-    def forward(self, input: torch.Tensor, **kwargs) -> list[torch.Tensor]:
-        input = input.unsqueeze(1) #Match 5D input requirements for 3 spacial dimensions
-        mu, log_var = self.encode(input) #Encode data into mu and log_var
-        z = self.reparameterize(mu, log_var) #Reparameterization trick to allow backprop through decoder
-        output = self.decode(z) #Decode z into densities
-        smooth_output = self.smooth(output) #Smooth outputted density
-        return  [smooth_output, input, mu, log_var]
-
-    def create_diff_matrix(self, input: torch.Tensor) -> list[torch.Tensor]:
-        z_diff = torch.zeros(input.shape)
-        y_diff = torch.zeros(input.shape)
-        x_diff = torch.zeros(input.shape)
-        size = input[0][0].shape[0]-1
-        for n, tensor in enumerate(input):
-            tensor = tensor.squeeze(0)
-            for i, a in enumerate(tensor):
-                if i ==size:
-                    continue
-                for j, b in enumerate(a):
-                    if j == size:
-                        continue
-                    for k, c in enumerate(b):
-                        if k == size:
-                            continue
-                        z_diff[n][0][i][j][k] = tensor[i+1][j][k]-c
-                        y_diff[n][0][i][j][k] = tensor[i][j+1][k]-c
-                        x_diff[n][0][i][j][k] = tensor[i][j][k+1]-c
-        return [z_diff,y_diff,x_diff]
-    
-    def loss_function(self,
-                      *args,
-                      **kwargs) -> dict:
-        recons = args[0]
-        input = args[1]
-        mu = args[2]
-        log_var = args[3]
-
-        #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
-        #magnitude#
-        recons_loss =f.mse_loss(recons, input)
-
-        #TRYING TO SMOOTH THE RECONSTRUCTED SURFACE BY LEARNING THE DERIVATIVE#
-        if self.diff_weight > 0:
-            diff_loss = 0
-            diff_input = torch.diff(input,n=1,dim=2)
-            diff_input = torch.diff(diff_input,n=1,dim=3)
-            diff_input = torch.diff(diff_input,n=1,dim=4)
-
-            diff_recons = torch.diff(recons,n=1,dim=2)
-            diff_recons= torch.diff(diff_recons,n=1,dim=3)
-            diff_recons = torch.diff(diff_recons,n=1,dim=4)
-            diff_loss = f.mse_loss(diff_recons,diff_input)
-        else:
-            diff_loss = 0
-        kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
-
-        loss = recons_loss + self.kld_weight * kld_loss + self.diff_weight * diff_loss
-        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach()}
-
-    def sample(self,
-               num_samples:int,
-               current_device: int, **kwargs) -> torch.Tensor:
-        """
-        Samples from the latent space and return the corresponding
-        image space map.
-        :param num_samples: (Int) Number of samples
-        :param current_device: (Int) Device to run the model
-        :return: (Tensor)
-        """
-        z = torch.randn(num_samples,
-                        self.latent_dim)
-
-        z = z.to(current_device)
-
-        samples = self.decode(z)
-        return samples
-
-    def reconstruct_density(self,output : torch.Tensor) -> torch.Tensor:
-        """
-        Reconstructs Density as usual, however also takes correct shift
-        and exponent to yield a Physically meaningful representation
-        """
-        output = output
-        exp_output = torch.pow(10,output)
-        return exp_output
-    
-    def find_reconstruction_accuracy(self, input : torch.Tensor, output : torch.Tensor) -> float:
-        reconstruction = self.reconstruct_density(output)
-        divisor = torch.sum(input)
-        error = torch.sum(torch.abs(torch.subtract(input,reconstruction)))/divisor.item()
-        accuracy = 100-error
-        return accuracy
-
-class PatchVAE(nn.Module):
-    
-
-    def __init__(self,
-                 in_channels: int,
-                 mat_dim: int,
-                 latent_dim: int,
-                 kld_weight: float,
-                 hidden_dims: list = None,
-                 activation_function = nn.LeakyReLU(),
-                 **kwargs) -> None:
-        """
-        The initialisation for the VAE.
-        in_channels : Number of input channels to model (typically 1)
-
-        latent_dim : Dimensionality of latent space vectors mu and log_var. 1024 has been found to be  good fit
-
-        mat_dim : The dimensions of the input tensor, here 64 is one of the only usable dimensions to allow proper recontsruction
-
-        loss_type : Defines what operations to use before loss. (Normal is nothing). SQRT is square rooting
-
-        hidden_dims : List of length 5 defining the dimensions of the hidden layers for the convolution and deconvolution layers, e.g. [a,b,c,d,e]
-    
-        """
-        super(PatchVAE, self).__init__()
-        self.anneal = 0
-        self.latent_dim = latent_dim
-        self.mat_dim = mat_dim
-        self.kld_weight = kld_weight
-        self.hidden_dims = hidden_dims
-        self.activation_function = activation_function
-        modules = []
-        # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 16!! ##
-        modules.append(nn.Sequential(
-            nn.Conv3d(in_channels=1, out_channels=hidden_dims[0],kernel_size= 4, stride= 1),
-            LayerNormLast(hidden_dims[0]),
-            self.activation_function))
-        #^OUTPUT 13x13x13
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 4, stride= 1),
-            LayerNormLast(hidden_dims[1]),
-            self.activation_function))
-        #^OUTPUT 10x10x10
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
-            LayerNormLast(hidden_dims[2]),
-            self.activation_function))
-        #^OUTPUT 7x7x7
-        modules.append(nn.Sequential(
-            nn.Conv3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 4, stride= 1),
-            LayerNormLast(hidden_dims[3]),
-            self.activation_function))
-        #^OUTPUT 4x4x4
-
-        self.enc1 = nn.Sequential(*modules)
-
-        self.fc_mu = nn.Linear(hidden_dims[-1]*4**3, latent_dim)
-        self.fc_var = nn.Linear(hidden_dims[-1]*4**3, latent_dim)
-
-        # Build Decoder
-        modules = []
-
-        self.decoder_input = nn.Linear(latent_dim, hidden_dims[-1] *4**3)
-
-        hidden_dims.reverse()
-
-        # Build Encoder, THIS ENCODER IS INTENDED TO WORK FOR AN INPUT SIZE OF 16!! ##
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[0], out_channels=hidden_dims[1],kernel_size= 4, stride= 1),
-            LayerNormLast(hidden_dims[1]),
-            self.activation_function))
-        #^OUTPUT 13x13x13
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[1], out_channels=hidden_dims[2],kernel_size= 4, stride= 1),
-            LayerNormLast(hidden_dims[2]),
-            self.activation_function))
-        #^OUTPUT 10x10x10
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[2], out_channels=hidden_dims[3],kernel_size= 4, stride= 1),
-            LayerNormLast(hidden_dims[3]),
-            self.activation_function))
-        #^OUTPUT 7x7x7
-        modules.append(nn.Sequential(
-            nn.ConvTranspose3d(hidden_dims[3], out_channels=1,kernel_size= 4, stride= 1),
-            LayerNormLast(1),
-            self.activation_function))
-        #^OUTPUT 4x4x4
-        self.dec1 = nn.Sequential(*modules)
-    def encode(self, input: torch.Tensor) -> list[torch.Tensor]:
-        """
-        Encodes the input by passing through the encoder network
-        and returns the latent codes.
-        :param input: (Tensor) Input tensor to encoder [N x C x H x W]
-        :return: (Tensor) List of latent codes
-        """
-        encode = self.enc1(input)
-        result = torch.flatten(encode, start_dim=1)
-        # Split the result into mu and var components
-        # of the latent Gaussian distribution
-        mu = self.fc_mu(result)
-        log_var = self.fc_var(result)
-        log_var = torch.clamp(log_var, max = 10)
-        return [mu, log_var]
-
-    def decode(self, z: torch.Tensor) -> torch.Tensor:
-        """
-        Maps the given latent codes
-        onto the image space.
-        :param z: (Tensor) [B x D]
-        :return: (Tensor) [B x C x H x W]
-        """
-        result = self.decoder_input(z)
-        result = result.view(-1, self.hidden_dims[0], 4, 4, 4)
-        decode = self.dec1(result)
-        return decode
-
-    def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
-        """
-        Reparameterization trick to sample from N(mu, var) from
-        N(0,1).
-        :param mu: (Tensor) Mean of the latent Gaussian [B x D]
-        :param logvar: (Tensor) Standard deviation of the latent Gaussian [B x D]
-        :return: (Tensor) [B x D]
-        """
-        std = torch.exp(0.5 * logvar)
-        eps = torch.randn_like(std)
-        return eps * std + mu
-
-    def smooth(self, input: torch.Tensor) -> torch.Tensor:
-        if self.pool_kernel_dims is not None:
-            for kernel in self.pool_kernel_dims:
-                input = self.avg_pool(input,kernel)
-        return input
-    
-    def forward(self, input: torch.Tensor, **kwargs) -> list[torch.Tensor]:
-        input = input.unsqueeze(1) #Match 5D input requirements for 3 spacial dimensions
-        mu, log_var = self.encode(input) #Encode data into mu and log_var
-        z = self.reparameterize(mu, log_var) #Reparameterization trick to allow backprop through decoder
-        output = self.decode(z) #Decode z into densities
-        #smooth_output = self.smooth(output) #Smooth outputted density
-        return  [output, input, mu, log_var]
-
-    def loss_function(self,
-                      *args,
-                      **kwargs) -> dict:
-        """
-        Computes the VAE loss function.
-        KL(N(\mu, \sigma), N(0, 1)) = \log \frac{1}{\sigma} + \frac{\sigma^2 + \mu^2}{2} - \frac{1}{2}
-        :param args:
-        :param kwargs:
-        :return:
-        """
-        recons = args[0]
-        input = args[1]
-        mu = args[2]
-        log_var = args[3]
-
-        #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
-        #magnitude#
-        recons_loss =f.mse_loss(recons, input)
-        kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
-
-        loss = recons_loss + self.kld_weight * kld_loss
-        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach()}
-
-    def avg_pool(self,input_mat,kernel_size):
-        """
-        input_mat : matrix to transform
-        kernel_size : size of one side of cubic "box" within which the averages are calculated (must be odd number)
-        This function is to ensure a smooth density is outputted to aid with learning, we have found without it
-        an oscillatory function is produced that slightly hinders visualisation and learning.
-        """
-        pool_layer = nn.AvgPool3d(kernel_size,1,0)
-        pad_amount = int((kernel_size-1)/2)
-        mat_trans = f.pad(input_mat,(pad_amount,pad_amount,pad_amount,pad_amount,pad_amount,pad_amount),mode="replicate")
-        mat_trans=pool_layer(mat_trans)
-        return mat_trans
-
-    def sample(self,
-               num_samples:int,
-               current_device: int, **kwargs) -> torch.Tensor:
-        """
-        Samples from the latent space and return the corresponding
-        image space map.
-        :param num_samples: (Int) Number of samples
-        :param current_device: (Int) Device to run the model
-        :return: (Tensor)
-        """
-        z = torch.randn(num_samples,
-                        self.latent_dim)
-
-        z = z.to(current_device)
-
-        samples = self.decode(z)
-        return samples
-
-    def reconstruct_density(self,output : torch.Tensor) -> torch.Tensor:
-        """
-        Reconstructs Density as usual, however also takes correct shift
-        and exponent to yield a Physically meaningful representation
-        """
-        output = output
-        exp_output = torch.pow(10,output)
-        return exp_output
 
 class SequentialWithArgs(nn.Sequential):
     def forward(self, x, *args, **kwargs):
@@ -650,7 +167,6 @@ class ANNEEForm(nn.Module):
         kernel_size: int = 8,
         input_channels : int = 1,
         token_dimension: int = 256,
-        kld_weight: float = 1e-3,
         compression_weight: float = 1e-3,
         latent_dim: int = 128,
         activation_function = nn.LeakyReLU(),
@@ -670,18 +186,15 @@ class ANNEEForm(nn.Module):
         assert kernel_size % 2 == 0, "Kernel size must be even!"
         self.kernel_overlap = kernel_overlap
         self.token_dimension = token_dimension
-        self.kld_weight = kld_weight
         self.compression_weight = compression_weight
         self.activation_function = activation_function
         self.latent_dim = latent_dim
         self.feed_forward_ratio = feed_forward_ratio
         self.num_transformer_blocks = num_transformer_blocks
         self.num_transformer_heads = num_transformer_heads
-        self.device = device
         self.pool_method = pool_method
         self.hidden_dims = hidden_dims
         self.num_pool_tokens = num_pool_tokens
-        self.mode = mode
 
         self.sequential = SequentialWithArgs()
 
@@ -693,22 +206,16 @@ class ANNEEForm(nn.Module):
             LayerNormLast(token_dimension),
             activation_function)
 
-        self.transformer_blocks = self.sequential(
-            *[TransformerBlock3D(token_dimension, num_heads=num_transformer_heads, mlp_ratio=feed_forward_ratio, num_pool_tokens=num_pool_tokens)
-            for _ in range(num_transformer_blocks)])
+        self.transformer_blocks = SequentialWithArgs(*[TransformerBlock3D(token_dimension, num_heads=num_transformer_heads, 
+        mlp_ratio=feed_forward_ratio, num_pool_tokens=num_pool_tokens) for _ in range(num_transformer_blocks)])
 
-        self.mu = nn.Sequential(nn.Linear(token_dimension*num_pool_tokens, latent_dim),
-            activation_function)
-        
-        self.var = nn.Sequential(nn.Linear(token_dimension*num_pool_tokens, latent_dim),
-            activation_function)
+        self.latent_project = nn.Linear(token_dimension,latent_dim)
 
         self.deconv1 = nn.Sequential(nn.ConvTranspose3d(token_dimension, out_channels=int(token_dimension/2),kernel_size = 2+kernel_overlap, stride= 2, padding = int(kernel_overlap/2)),
             LayerNormLast(int(int(token_dimension/2))),
             activation_function)
 
         self.deconv2 = nn.Sequential(nn.ConvTranspose3d(int(token_dimension/2), out_channels=input_channels,kernel_size = int(kernel_size/2)+kernel_overlap, stride= int(kernel_size/2), padding = int(kernel_overlap/2)),
-            LayerNormLast(input_channels),
             activation_function)
 
         self.multi_CLS = MultiCLS(token_dimension,num_pool_tokens)
@@ -722,48 +229,72 @@ class ANNEEForm(nn.Module):
     This yields a network equivariant to these operations. post pass we add gaussian noise and mask the density, asking the model to reconstruct the density without the modifications.
     This forces the network to learn implications about electron density from small snapshots of data.
     """
-
-    def pre_pass_augmentation(self, input):
-        # data = f.interpolate(input.unsqueeze(1),size=(random.randrange(16,72),random.randrange(16,72),random.randrange(16,72))).squeeze(1)
-        theta = torch.tensor(random.random()*6.28)
-        psi = torch.tensor(random.random()*6.28)
-        phi = torch.tensor(random.random()*6.28)
-
-        data = self.rotate_batch(input,theta,psi,phi,input.shape[0],self.device)
-        return data
     
-    def post_pass_augmentation(self, input):
-        input = self.add_gaussian_noise(input,0.05)
-        input = self.mask_density(input)
+    def post_pass_augmentation(self, input, augment):
+        input = self.add_gaussian_noise(input, augment*torch.std(input).detach())
+        # input = self.mask_density(input, augment)
         return input
+
 
     def add_gaussian_noise(self, input, scale):
-        return torch.abs(input + (0.1**0.5)*torch.randn(input.shape).to(self.device)*scale)
-    
-    def mask_density(self,input):
-        _, _, H,W,D = input.shape
-        mask_width_x = random.randrange(0,H)-1
-        mask_width_y = random.randrange(0,W)-1
-        mask_width_z = random.randrange(0,D)-1
+        # Generate noise directly on same device/dtype
+        # if torch.rand(1) < 0.5:
+        #     return input
+        
+        noise = torch.randn_like(input) * scale
+        return torch.clamp(input + noise, min=0)
 
-        mask_x = random.randrange(0,H-mask_width_x)
-        mask_y = random.randrange(0,W-mask_width_y)
-        mask_z = random.randrange(0,D-mask_width_z)
-        input[:,:,mask_x:mask_width_x+mask_x,mask_y:mask_width_y+mask_y,mask_z:mask_width_z+mask_z]=0
-        return input
+
+    def mask_density(self, input, augment):
+        """
+        Randomly masks a cuboid region in each sample (GPU-only implementation).
+        No Python random. No CPU-GPU transfers.
+        """
+
+        if augment == 0:
+            return input
+
+        B, C, H, W, D = input.shape
+        device = input.device
+
+        # --- Sample valid mask sizes (avoid zero or negative widths) ---
+        mask_width_x = torch.round(torch.randint(10, H + 1, (B,), device=device)*augment).to(torch.int)
+        mask_width_y = torch.round(torch.randint(10, W + 1, (B,), device=device)*augment).to(torch.int)
+        mask_width_z = torch.round(torch.randint(10, D + 1, (B,), device=device)*augment).to(torch.int)
+
+        # --- Sample valid start indices ---
+        mask_x = torch.randint(0, H, (B,), device=device)
+        mask_y = torch.randint(0, W, (B,), device=device)
+        mask_z = torch.randint(0, D, (B,), device=device)
+
+        # Clamp so region stays inside bounds
+        mask_x = torch.minimum(mask_x, H - mask_width_x)
+        mask_y = torch.minimum(mask_y, W - mask_width_y)
+        mask_z = torch.minimum(mask_z, D - mask_width_z)
+
+        # --- Build mask tensor ---
+        mask = torch.ones((B, 1, H, W, D), device=device, dtype=input.dtype)
+
+        for i in range(B):
+            mask[
+                i, :,
+                mask_x[i]:mask_x[i] + mask_width_x[i],
+                mask_y[i]:mask_y[i] + mask_width_y[i],
+                mask_z[i]:mask_z[i] + mask_width_z[i]
+            ] = 0
+
+        # Apply mask (out-of-place, avoids autograd issues)
+        return input * mask
     """
     Forward pass functions.
-    """
 
-    def patch_encode(self, input: torch.Tensor, pre_augment: bool, post_augment: bool, save_post : bool = False)-> tuple[torch.Tensor, torch.Tensor, list[int]]:
+    """
+    def patch_encode(self, input: torch.Tensor, augment, save_post : bool = False)-> tuple[torch.Tensor, torch.Tensor, list[int]]:
         """
         input: Bx1xHxDxW -> output: BxNxtoken_dimension
         where N = (H/kernel_size)x(D/kernel_size)x(W/kernel_size)
         will pad tensor to be a multiple of kernel_size on all dimensions
         """
-
-        if pre_augment:
-            input = self.pre_pass_augmentation(input)
 
         _,_,H,D,W = input.shape
 
@@ -778,8 +309,7 @@ class ANNEEForm(nn.Module):
 
         model_input = torch.clone(input)
 
-        if post_augment:
-            input = self.post_pass_augmentation(input)
+        input = self.post_pass_augmentation(input, augment)
 
         if save_post:
             model_input = torch.clone(input)
@@ -803,27 +333,6 @@ class ANNEEForm(nn.Module):
         # input = self.positional_enc(input)
         output = input.flatten(2).permute(0,2,1)
         return output, model_input, [X,Y,Z], coords
-    
-    def regularise(self, input:torch.Tensor) -> torch.Tensor:
-        """
-        input B x N x D
-        output 2 x B x N x latent_dim
-        """
-        mu = self.mu(input)
-        var = self.var(input)
-        return mu, var
-
-    def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
-        """
-        Reparameterization trick to sample from N(mu, var) from
-        N(0,1).
-        :param mu: (Tensor) Mean of the latent Gaussian [B x N x latent_dim]
-        :param logvar: (Tensor) Standard deviation of the latent Gaussian [B x N x latent_dim]
-        :return: (Tensor) [B x D]
-        """
-        std = torch.exp(0.5 * logvar)
-        eps = torch.randn_like(std)
-        return eps * std + mu
 
     def patch_decode(self, input: torch.Tensor, output_dims: list) -> torch.Tensor:
         """
@@ -859,9 +368,9 @@ class ANNEEForm(nn.Module):
         mat_trans=pool_layer(input_mat)
         return mat_trans
 
-    def forward(self, input: torch.Tensor, key_padding_mask: torch.Tensor, pre_aug: bool, post_aug: bool, save_post : bool = False) -> list[torch.Tensor]:
+    def forward(self, input: torch.Tensor, key_padding_mask: torch.Tensor, aug, save_post : bool = False) -> list[torch.Tensor]:
         #BxHxDxW
-        transformer_input, model_input, [X,Y,Z], coords = self.patch_encode(input,pre_aug,post_aug,save_post)
+        transformer_input, model_input, [X,Y,Z], coords = self.patch_encode(input,aug,save_post)
         #BxNxC
         if self.pool_method == "CLS":
             B, _, C = transformer_input.shape
@@ -869,7 +378,7 @@ class ANNEEForm(nn.Module):
             extra_tokens = self.multi_CLS(B)
 
             transformer_input = torch.cat((extra_tokens, transformer_input), dim=1)
-            extra_key_pad = torch.zeros((B, self.num_pool_tokens), dtype=torch.bool, device=self.device)
+            extra_key_pad = torch.zeros((B, self.num_pool_tokens), dtype=torch.bool, device=input.device)
             key_padding_mask = torch.cat((extra_key_pad, key_padding_mask), dim=1)
             has_cls = True
         else:
@@ -882,98 +391,48 @@ class ANNEEForm(nn.Module):
         if self.pool_method == "CLS":
             latent_token = transformer_output[:, :self.num_pool_tokens, :]
             #CHANGE WHEN GOING BACK TO REGULAR POOLING TRANSFORMER#
-            latent_token = transformer_output.reshape(B,-1)
-            #latent_token = latent_token.reshape(B, -1)
+            # latent_token = transformer_output.reshape(B, -1)
+            latent_token = latent_token.reshape(B, -1)
 
             transformer_output = transformer_output[:, self.num_pool_tokens:, :]
             key_padding_mask = key_padding_mask[:, self.num_pool_tokens:]
 
+        if self.pool_method == "NONE":
+            B, _, C = transformer_input.shape
+            latent_token = transformer_output.reshape(B, -1)
 
         if self.pool_method == "SUM":
-            latent_token = torch.mean(transformer_output,dim=1)
-        # mu, var = self.regularise(latent_token)
-        mu = torch.zeros(1)
-        var = torch.zeros(1)
+            latent_token = torch.sum(transformer_output,dim=1)
         #CHANGE WHEN STARTING TO USE KLD LOSS#
         #CHANGE WHEN GOING BACK TO REGULAR POOLING TRANSFORMER#
-        latent_vector = latent_token
+        latent_vector = self.latent_project(latent_token)
 
         #BxNxC
-        if self.mode == "Pretraining":
-            output = self.patch_decode(transformer_output, [X,Y,Z])
-        else:
-            output = self.patch_decode(transformer_output, [X,Y,Z])
+        output = self.patch_decode(transformer_output, [X,Y,Z])
 
-        return [output, model_input, mu, var, latent_vector, transformer_output]
+        return [output, model_input, latent_vector, transformer_output]
 
-    def encode(self, input, pre_augment = False, post_augment = False):
-        #BxHxDxW
-        transformer_input, model_input, [X,Y,Z] = self.patch_encode(input,pre_augment,post_augment)
-        if self.pool_method == "CLS":
-            extra_token = torch.zeros(transformer_input.shape[0],1,transformer_input.shape[2]).to(self.device)
-            transformer_input = torch.cat((extra_token,transformer_input),dim=1)
-        #BxNxC
-        transformer_output = self.transformer_blocks_in(transformer_input)
-        #BxNxC
-        mu, var = self.regularise(transformer_output)
-
-        if self.pool_method == "CLS":
-            latent_vector = torch.cat((mu,var),dim=2)[:,0,:]
-        if self.pool_method == "SUM":
-            latent_vector = torch.sum(torch.cat((mu,var),dim=2),dim=1)
-
-        return [mu, var, latent_vector, model_input, [X,Y,Z]]
-
-    def decode_tokens(self, mu, var, shape):
-        #2xBxNxlatent_dim
-        reparam = self.reparameterize(mu, var)
-        if self.pool_method == "CLS":
-            reparam = reparam[:,1:,:]
-        #BxNxlatent_dim
-        transformer_input = self.decoder_input(reparam)
-        #BxNxC
-        transformer_output = self.transformer_blocks_out(transformer_input)
-        #BxNxC
-        output = self.patch_decode(transformer_output, shape)
-        #BxHxDxW
-        output = self.avg_pool(output,3)
-        #BxHxDxW
-        return output
-
-    def decode_latent_vector(self, latent_vector, shape):
-        latent_vector = latent_vector.unsqueeze(1).repeat(1,shape[0]*shape[1]*shape[2],1)
-        latent_vector = latent_vector / (shape[0]*shape[1]*shape[2])
-        latent_vector = latent_vector.view(-1,shape[0],shape[1],shape[2],self.latent_dim*2)
-        latent_vector = self.positional_enc(latent_vector)
-        latent_vector = latent_vector.view(-1,shape[0]*shape[1]*shape[2],self.latent_dim*2)
-        pred_tokens = self.transformer_blocks_decompression(latent_vector)
-        mu, var = torch.split(pred_tokens, self.latent_dim, dim=2)
-        return mu, var
 
 class DownstreamPredictor(nn.Module):
     def __init__(self, ANNEE_Form,
                  hidden_dims = [256],
                  num_of_downstream_heads = 1,
                  latent_dimension = 2048,
-                 kld_weight = 1e-6,
                  downstream_weight = 1,
                  pool_method = "CLS",
                  device = "cpu",
-                 mode = "Pretraining"):
+                 project = True):
         super(DownstreamPredictor, self).__init__()
 
-        self.kld_weight = kld_weight
         self.downstream_weight = downstream_weight
-        self.mode = mode
 
         self.pool_method = pool_method
-        self.device = device
         self.latent_dimension = latent_dimension
 
         self.pretrained = ANNEE_Form
-
-        #USE FOR DISTRIBUTION PREDICTION#
-        # num_of_downstream_heads *= 2
+        
+        if project:
+            self.project = nn.Linear(latent_dimension,round(latent_dimension/2))
 
         layers = []
         for i, dim in enumerate(hidden_dims):
@@ -981,86 +440,74 @@ class DownstreamPredictor(nn.Module):
                 layers.append(nn.Sequential(nn.Linear(latent_dimension,dim), nn.LayerNorm(dim), nn.SiLU(), nn.Dropout(p=0.1)))
                 continue
             layers.append(nn.Sequential(nn.Linear(hidden_dims[i-1],dim), nn.LayerNorm(dim), nn.SiLU(), nn.Dropout(p=0.1)))
-        layers.append(nn.Sequential(nn.Linear(hidden_dims[-1],num_of_downstream_heads)))
-        self.prediction_heads = nn.Sequential(*layers)
+        layers.append(nn.Sequential(nn.Linear(hidden_dims[-1],64)))
+        self.pre_prediction_heads = nn.Sequential(*layers)
 
-    def forward(self, input, key_padding_mask):
-        output, model_input, mu, var, latent_vector, transformer_output = self.pretrained(input,key_padding_mask,False,False)
+        self.heads = nn.ModuleDict({f"head_{i}": nn.Linear(64, 1) for i in range(num_of_downstream_heads)})
 
-        if self.mode == "Finetuning":
-            predictions = self.prediction_heads(latent_vector)
-        else:
-            predictions = None
-        return output, model_input, mu, var, predictions, latent_vector, transformer_output
+        num = 0
+        for param in self.parameters():
+            num += param.numel()
+        print("-----------NUM PARAMETERS"+str(num)+"------------------------IN INIT")
 
-    def encode(self, input):
-        mu, var, latent_vector, input, shape = self.pretrained.encode(input)
-        return latent_vector
+    def forward(self, input, key_padding_mask, aug=0):
+        output, model_input, latent_vector, transformer_output = self.pretrained(input,key_padding_mask,aug,False)
 
-    def rotate_batch(self, input: torch.Tensor):
-        rots_x = torch.randint(4,(1,)).item()
-        rots_y = torch.randint(4,(1,)).item()
-        rots_z = torch.randint(4,(1,)).item()
-        input = torch.rot90(input,k=rots_x,dims=(3,4))
-        input = torch.rot90(input,k=rots_y,dims=(2,4))
-        input = torch.rot90(input,k=rots_z,dims=(2,3))
-        return input
+        pre_predictions = self.pre_prediction_heads(latent_vector)
+        predictions = self.predict(pre_predictions)
+
+        return output, model_input, predictions, latent_vector, transformer_output
+
+    def predict(self, input):
+        outputs = [
+        head(input)
+        for head in self.heads.values()
+        ]
+
+        return torch.cat(outputs, dim=-1)
 
     def loss_function(self,
                       *args,
                       **kwargs) -> dict:
         """
         Computes the VAE loss function.
-        KL(N(\mu, \sigma), N(0, 1)) = \log \frac{1}{\sigma} + \frac{\sigma^2 + \mu^2}{2} - \frac{1}{2}
         :param args:
         :param kwargs:
         :return:
         """
         recons = args[0]
-        input = args[1]
-        mu = args[2]
-        log_var = args[3]
-        real_vals = args[4]
-        predictions = args[5]
-        padding_mask = args[6]
-        key_padding_mask = args[7]
-        latent_vectors = args[8]
+        orig = args[1]
+        real_vals = args[2].to(recons.device)
+        predictions = args[3]
+        padding_mask = args[4]
+        key_padding_mask = args[5]
+        latent_vectors = args[6]
         #Logs input and then shifts it upwards in order to regularise the data and to maintain the centre at higher
         #magnitude#
         if self.pool_method == "CLS":
-            extra_key_pad = torch.zeros((recons.shape[0],1),dtype=torch.bool).to(self.device)
+            extra_key_pad = torch.zeros((recons.shape[0],1),dtype=torch.bool).to(recons.device)
             extra_key_pad[:,:] = False
             key_padding_mask = torch.cat((extra_key_pad,key_padding_mask),dim=1)
         if recons is None:
             recons_loss = torch.tensor(0)
         else:
-            recons_loss =f.mse_loss(recons.masked_fill(padding_mask,0), input.masked_fill(padding_mask,0))
-
-        if self.kld_weight <= 0:
-            kld_loss = torch.tensor(0)
-        else:
-            kld_loss = torch.mean(-0.5 * torch.sum(1 + log_var - mu ** 2 - log_var.exp(), dim = 1), dim = 0)
+            recons_loss =f.mse_loss(recons.masked_fill(padding_mask,0), orig.masked_fill(padding_mask,0))
 
         if predictions is None:
             prediction_loss = torch.tensor(0)
         else:
             prediction_loss = f.l1_loss(predictions,real_vals)
 
-        # X = f.normalize(latent_vectors, dim=1)
-        # S = X at X.T
-        # downstream_loss = prediction_loss + S.triu(diagonal=1).sum().pow(2)
+        first_loss = f.l1_loss(predictions[:, 0],real_vals[:, 0]).detach()
+        last_loss = f.l1_loss(predictions[:, -1],real_vals[:, -1]).detach()
 
-        # VICReg-style variance regularization
-        if latent_vectors.shape[0] == 1:
-            downstream_loss = prediction_loss
-        else:
-            std = torch.sqrt(latent_vectors.var(dim=0) + 1e-4)
-            var_loss = torch.mean(f.relu(1.0 - std))
-            downstream_loss = 0.01 * var_loss + prediction_loss
+        downstream_loss = prediction_loss
 
 
-        loss = torch.clamp(recons_loss + self.downstream_weight * downstream_loss + self.kld_weight * kld_loss,min=0,max=1000)
-        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), 'KLD': kld_loss.detach(), "Downstream_Loss" : downstream_loss.detach(), "Prediction_Loss" : prediction_loss.detach()}
+        loss = torch.clamp(recons_loss + self.downstream_weight * downstream_loss,min=0,max=1000)
+        return {'loss': loss, 'Reconstruction_Loss':recons_loss.detach(), "Downstream_Loss" : downstream_loss.detach(), "Prediction_Loss" : prediction_loss.detach(),
+                "first_loss":first_loss,
+                "last_loss":last_loss}
 
 class MultiCLS(nn.Module):
     def __init__(self, d_model, num_cls):
