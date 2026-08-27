@@ -278,3 +278,195 @@ class ZarrBucketDataset(Dataset):
         tensor = torch.from_numpy(array)
 
         return tensor, torch.tensor(index)
+
+class GraphZarrDataset(Dataset):
+    def __init__(self, zarr_ds, graphs):
+        self.zarr_ds = zarr_ds
+        self.graph_by_idx = {int(g.idx): g for g in graphs}   # join key
+ 
+    def set_epoch(self, epoch):
+        self.zarr_ds.set_epoch(epoch)      # forward weighted reshuffle
+ 
+    def __len__(self):
+        return len(self.zarr_ds)
+ 
+    def __getitem__(self, i):
+        tensor, index = self.zarr_ds[i]    # tensor [X,Y,Z], index — same real_idx
+        graph = self.graph_by_idx[int(index)]
+        return graph, tensor, index        # NOT collated yet — just the triple
+
+
+class PairedZarrBucketDataset(Dataset):
+    """
+    Returns paired electron densities from two Zarr datasets.
+
+    Example:
+        x = vacuum density
+        y = implicit solvent density
+
+        return x, y, index
+    """
+
+    def __init__(
+        self,
+        input_zarr_path,
+        target_zarr_path,
+        chunk_size=128,
+        shuffle=True,
+        seed=42,
+    ):
+        # -------------------------------------------------
+        # Load input dataset (vacuum)
+        # -------------------------------------------------
+
+        self.input_root = zarr.open(input_zarr_path, mode="r")
+
+        self.input_data = self.input_root["data"]
+        self.input_bucket = self.input_root["global_bucket"][:]
+        self.input_local = self.input_root["global_index"][:]
+        self.input_indices = self.input_root["indices"][:]
+
+        self.input_bucket_keys = list(
+            self.input_root.attrs["bucket_keys"]
+        )
+
+        self.input_buckets = {
+            i: self.input_data[key]
+            for i, key in enumerate(self.input_bucket_keys)
+        }
+
+        # -------------------------------------------------
+        # Load target dataset (implicit solvent)
+        # -------------------------------------------------
+
+        self.target_root = zarr.open(target_zarr_path, mode="r")
+
+        self.target_data = self.target_root["data"]
+        self.target_bucket = self.target_root["global_bucket"][:]
+        self.target_local = self.target_root["global_index"][:]
+        self.target_indices = self.target_root["indices"][:]
+
+        self.target_bucket_keys = list(
+            self.target_root.attrs["bucket_keys"]
+        )
+
+        self.target_buckets = {
+            i: self.target_data[key]
+            for i, key in enumerate(self.target_bucket_keys)
+        }
+
+        # -------------------------------------------------
+        # Build lookup tables
+        # -------------------------------------------------
+
+        input_lookup = {
+            idx: i
+            for i, idx in enumerate(self.input_indices)
+        }
+
+        target_lookup = {
+            idx: i
+            for i, idx in enumerate(self.target_indices)
+        }
+
+        common_indices = np.array(
+            sorted(set(input_lookup) & set(target_lookup))
+        )
+
+        print(
+            f"Found {len(common_indices)} paired molecules "
+            f"({len(self.input_indices)} input, "
+            f"{len(self.target_indices)} target)"
+        )
+
+        self.input_order = np.array(
+            [input_lookup[i] for i in common_indices],
+            dtype=np.int64,
+        )
+
+        self.target_order = np.array(
+            [target_lookup[i] for i in common_indices],
+            dtype=np.int64,
+        )
+
+        self.indices = common_indices
+
+        self.N = len(common_indices)
+
+        self.chunk_size = chunk_size
+        self.shuffle = shuffle
+        self.seed = seed
+
+        self.order = np.arange(self.N)
+
+        self._reshuffle(epoch=0)
+
+    def _reshuffle(self, epoch):
+
+        rng = np.random.default_rng(self.seed + epoch)
+
+        if not self.shuffle:
+            self.order = np.arange(self.N)
+            return
+
+        order = rng.permutation(self.N)
+
+        # Sort locally by INPUT bucket to reduce random reads
+        chunked = []
+
+        for i in range(0, self.N, self.chunk_size):
+
+            chunk = order[i:i + self.chunk_size]
+
+            chunk = sorted(
+                chunk,
+                key=lambda x: self.input_bucket[
+                    self.input_order[x]
+                ],
+            )
+
+            chunked.extend(chunk)
+
+        self.order = np.array(chunked)
+
+    def set_epoch(self, epoch):
+        self._reshuffle(epoch)
+
+    def __len__(self):
+        return self.N
+
+    def __getitem__(self, idx):
+
+        pair_idx = self.order[idx]
+
+        # -------------------------------
+        # Input (vacuum)
+        # -------------------------------
+
+        input_real = self.input_order[pair_idx]
+
+        input_bucket = self.input_bucket[input_real]
+        input_local = self.input_local[input_real]
+
+        input_tensor = torch.from_numpy(
+            self.input_buckets[input_bucket][input_local]
+        )
+
+        # -------------------------------
+        # Target (implicit solvent)
+        # -------------------------------
+
+        target_real = self.target_order[pair_idx]
+
+        target_bucket = self.target_bucket[target_real]
+        target_local = self.target_local[target_real]
+
+        target_tensor = torch.from_numpy(
+            self.target_buckets[target_bucket][target_local]
+        )
+
+        return (
+            input_tensor,
+            target_tensor,
+            torch.tensor(self.indices[pair_idx]),
+        )

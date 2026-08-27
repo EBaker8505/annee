@@ -407,8 +407,6 @@ dependencies:
     - somacore==1.0.28
     - soupsieve==2.8.3
     - tiledbsoma==1.17.1
-    - torch==2.11.0+cu126
-    - torchvision==0.26.0+cu126
     - triton==3.6.0
     - tzdata==2026.1
     - umap-learn==0.5.7
