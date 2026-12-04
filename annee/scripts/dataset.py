@@ -1,472 +1,120 @@
-import torch
-from torch.utils.data import IterableDataset, Dataset
 import random
-import itertools
-import zarr
+
 import numpy as np
+import pandas as pd
+import pytorch_lightning as pl
+import torch
+import zarr
+from torch.nn import functional as F
+from torch.utils.data import DataLoader, Dataset
 
-class EDDataset(IterableDataset):
 
-    def __init__(self, data_paths):
-        self.data_paths = data_paths
-        self.indices = []
+def load_prediction_values(csv_path, downstream_heads):
+    """Min–max scale selected targets over the CSV, in CSV column order."""
+    frame = pd.read_csv(csv_path)
+    columns = sorted(set(downstream_heads))
+    if not columns or len(columns) != len(downstream_heads) or not (
+        0 <= columns[0] <= columns[-1] < frame.shape[1]
+    ):
+        raise ValueError("downstream_heads must contain unique, valid CSV column positions")
+    values = frame.iloc[:, columns].to_numpy(dtype=np.float64)
+    shifted = values - values.min(axis=0)
+    spans = shifted.max(axis=0)
+    if not np.isfinite(values).all() or (spans == 0).any():
+        raise ValueError("Selected target columns must be finite and have nonzero ranges")
+    return torch.from_numpy((shifted / spans).astype(np.float32))
 
-    def __len__(self):
-        return len(self.data)
 
-    def __iter__(self):
-        worker_info = torch.utils.data.get_worker_info()
+class ZarrBucketDataset(Dataset):
+    """Read density grids and their molecule indices from one Zarr split."""
 
-        if worker_info is None:
-            seed = self.seed
-        else:
-            seed = (self.seed or 0) + worker_info.id
-
-        rng = random.Random(seed)
-        buffer = []
-
-        for sample in self.dataset:
-            buffer.append(sample)
-
-            if len(buffer) >= self.buffer_size:
-                idx = rng.randrange(len(buffer))
-                yield buffer.pop(idx)
-
-        while buffer:
-            idx = rng.randrange(len(buffer))
-            yield buffer.pop(idx)
-
-class IndexedDataset(IterableDataset):
-    def __init__(self, data_paths, indices_path,pre_load : bool = False):
-        self.data_paths = data_paths
-        self.indices_path = indices_path
-        self.pre_load = pre_load
-        if pre_load:
-            tensors = []
-            indices = []
-            paths = sorted(self.data_paths.iterdir())
-            indices_paths = sorted(self.indices_path.iterdir())
-
-            for data_path, index_path in zip(paths, indices_paths):
-                file = torch.load(data_path)
-                index_file = torch.load(index_path)
-
-                for tensor, idx in zip(file, index_file):
-                    tensors.append(tensor.to(torch.bfloat16))
-                    indices.append(idx)
-            self.tensors = tensors
-            self.indices = indices
-            print("LOADED"+str(len(indices)),flush=True)
-
-    def __iter__(self):
-        # NO worker sharding here
-        if not self.pre_load:
-            paths = sorted(self.data_paths.iterdir())
-            indices_paths = sorted(self.indices_path.iterdir())
-
-            for data_path, index_path in zip(paths, indices_paths):
-                file = torch.load(data_path)
-                index_file = torch.load(index_path)
-
-                for tensor, idx in zip(file, index_file):
-                    yield tensor, idx
-
-                del file
-                del index_file
-        else:
-            for tensor, idx in zip(self.tensors, self.indices):
-                yield tensor, idx
-
-class ShuffleBufferDataset(IterableDataset):
-    def __init__(self, dataset, buffer_size=16384, seed=0):
-        self.dataset = dataset
-        self.buffer_size = buffer_size
+    def __init__(self, zarr_path, chunk_size=128, shuffle=True, seed=42):
+        root = zarr.open(zarr_path, mode="r")
+        self.global_bucket = root["global_bucket"][:]
+        self.global_index = root["global_index"][:]
+        self.indices = root["indices"][:]
+        data_group = root["data"]
+        self.buckets = [data_group[key] for key in root.attrs["bucket_keys"]]
+        self.chunk_size = chunk_size
+        self.shuffle = shuffle
         self.seed = seed
+        self.set_epoch(0)
 
-    def __iter__(self):
-        worker_info = torch.utils.data.get_worker_info()
+    def set_epoch(self, epoch):
+        if not self.shuffle:
+            self.order = np.arange(len(self))
+            return
 
-        # -----------------------------
-        # 1. Worker-aware sharding
-        # -----------------------------
-        if worker_info is None:
-            dataset_iter = iter(self.dataset)
-            seed = self.seed
-        else:
-            worker_id = worker_info.id
-            num_workers = worker_info.num_workers
-
-            # Each worker takes every Nth element
-            dataset_iter = itertools.islice(
-                iter(self.dataset),
-                worker_id,
-                None,
-                num_workers
-            )
-
-            seed = self.seed + worker_id
-
-        rng = random.Random(seed)
-
-        # -----------------------------
-        # 2. Shuffle buffer
-        # -----------------------------
-        buffer = []
-
-        for sample in dataset_iter:
-            buffer.append(sample)
-
-            if len(buffer) >= self.buffer_size:
-                idx = rng.randrange(len(buffer))
-                yield buffer.pop(idx)
-
-        # Drain remainder
-        while buffer:
-            idx = rng.randrange(len(buffer))
-            yield buffer.pop(idx)
-
-    def set_seed(self, seed):
-        self.seed = seed
-
-class NonIterableDataset(Dataset):
-    def __init__(self, data_paths, indices_path):
-        self.data_paths = data_paths
-        self.indices_path = indices_path
-        tensors = []
-        indices = []
-        paths = sorted(self.data_paths.iterdir())
-        indices_paths = sorted(self.indices_path.iterdir())
-
-        for data_path, index_path in zip(paths, indices_paths):
-            file = torch.load(data_path)
-            index_file = torch.load(index_path)
-
-            for tensor, idx in zip(file, index_file):
-                tensors.append(tensor.to(torch.bfloat16))
-                indices.append(idx)
-        self.tensors = tensors
-        self.indices = indices
-        print("LOADED"+str(len(indices)),flush=True)
-
-    def __getitem__(self, idx):
-        return self.tensors[idx], self.indices[idx]
+        order = np.random.default_rng(self.seed + epoch).permutation(len(self))
+        for start in range(0, len(self), self.chunk_size):
+            chunk = order[start:start + self.chunk_size]
+            chunk[:] = chunk[np.argsort(self.global_bucket[chunk], kind="stable")]
+        self.order = order
 
     def __len__(self):
         return len(self.indices)
 
-import numpy as np
-import torch
-from torch.utils.data import Dataset
-import zarr
-
-
-class ZarrBucketDataset(Dataset):
-    def __init__(
-        self,
-        zarr_path,
-        allowed_indices=None,
-        preferred_weight=5.0,
-        chunk_size=128,
-        shuffle=True,
-        seed=42,
-    ):
-        self.root = zarr.open(zarr_path, mode="r")
-
-        self.data_group = self.root["data"]
-        self.global_bucket = self.root["global_bucket"][:]
-        self.global_index = self.root["global_index"][:]
-        self.indices = self.root["indices"][:]
-
-        self.bucket_keys = list(self.root.attrs["bucket_keys"])
-
-        self.weighted_sampling = allowed_indices is not None
-
-        self.buckets = {
-            i: self.data_group[key]
-            for i, key in enumerate(self.bucket_keys)
-        }
-
-        # ------------------------------------------------
-        # WEIGHTED SAMPLING SETUP
-        # ------------------------------------------------
-
-        self.N = len(self.indices)
-
-        # Default weight = 1 for every molecule
-        self.sample_weights = np.ones(self.N, dtype=np.float32)
-
-        # Increase probability for preferred molecules
-        if allowed_indices is not None:
-            allowed_indices = set(allowed_indices)
-
-            preferred_mask = np.array([
-                idx in allowed_indices
-                for idx in self.indices
-            ])
-
-            self.sample_weights[preferred_mask] = preferred_weight
-
-        # Normalize into probabilities
-        self.sample_probs = (
-            self.sample_weights / self.sample_weights.sum()
-        )
-
-        self.chunk_size = chunk_size
-        self.shuffle = shuffle
-        self.seed = seed
-
-        self.order = np.arange(self.N)
-
-        self._reshuffle(epoch=0)
-
-    def _reshuffle(self, epoch):
-        rng = np.random.default_rng(self.seed + epoch)
-
-        if not self.shuffle:
-            self.order = np.arange(self.N)
-            return
-
-        # --------------------------------------------
-        # WEIGHTED SAMPLING
-        # --------------------------------------------
-
-        # Sample WITH replacement according to weights
-        if self.weighted_sampling:
-            order = rng.choice(
-                self.N,
-                size=self.N,
-                replace=True,
-                p=self.sample_probs,
-            )
-        else:
-            order = rng.permutation(self.N)
-
-        # --------------------------------------------
-        # BUCKET-AWARE LOCAL SORTING
-        # --------------------------------------------
-
-        chunked = []
-
-        for i in range(0, self.N, self.chunk_size):
-            chunk = order[i:i + self.chunk_size]
-
-            chunk = sorted(
-                chunk,
-                key=lambda x: self.global_bucket[x]
-            )
-
-            chunked.extend(chunk)
-
-        self.order = np.array(chunked)
-
-    def set_epoch(self, epoch):
-        self._reshuffle(epoch)
-
-    def __len__(self):
-        return self.N
-
     def __getitem__(self, idx):
-
-        real_idx = self.order[idx]
-
-        bucket_id = self.global_bucket[real_idx]
-        local_idx = self.global_index[real_idx]
-
-        array = self.buckets[bucket_id][local_idx]
-        index = self.indices[real_idx]
-
-        tensor = torch.from_numpy(array)
-
-        return tensor, torch.tensor(index)
-
-class GraphZarrDataset(Dataset):
-    def __init__(self, zarr_ds, graphs):
-        self.zarr_ds = zarr_ds
-        self.graph_by_idx = {int(g.idx): g for g in graphs}   # join key
- 
-    def set_epoch(self, epoch):
-        self.zarr_ds.set_epoch(epoch)      # forward weighted reshuffle
- 
-    def __len__(self):
-        return len(self.zarr_ds)
- 
-    def __getitem__(self, i):
-        tensor, index = self.zarr_ds[i]    # tensor [X,Y,Z], index — same real_idx
-        graph = self.graph_by_idx[int(index)]
-        return graph, tensor, index        # NOT collated yet — just the triple
+        row = self.order[idx]
+        array = self.buckets[self.global_bucket[row]][self.global_index[row]]
+        return torch.from_numpy(array), torch.tensor(self.indices[row])
 
 
-class PairedZarrBucketDataset(Dataset):
-    """
-    Returns paired electron densities from two Zarr datasets.
+class ANNEEDataModule(pl.LightningDataModule):
+    def __init__(self, train_path, val_path, batch_size, kernel_size, predict_path=None):
+        super().__init__()
+        self.train_path = train_path
+        self.val_path = val_path
+        self.predict_path = predict_path
+        self.batch_size = batch_size
+        self.kernel_size = kernel_size
 
-    Example:
-        x = vacuum density
-        y = implicit solvent density
+    def setup(self, stage=None):
+        if stage in (None, "fit"):
+            self.train_dataset = ZarrBucketDataset(self.train_path)
+        if stage in (None, "fit", "validate"):
+            self.val_dataset = ZarrBucketDataset(self.val_path)
+        if stage == "predict" or (stage is None and self.predict_path is not None):
+            self.predict_dataset = ZarrBucketDataset(self.predict_path or self.val_path)
+        elif stage is None:
+            self.predict_dataset = self.val_dataset
 
-        return x, y, index
-    """
-
-    def __init__(
-        self,
-        input_zarr_path,
-        target_zarr_path,
-        chunk_size=128,
-        shuffle=True,
-        seed=42,
-    ):
-        # -------------------------------------------------
-        # Load input dataset (vacuum)
-        # -------------------------------------------------
-
-        self.input_root = zarr.open(input_zarr_path, mode="r")
-
-        self.input_data = self.input_root["data"]
-        self.input_bucket = self.input_root["global_bucket"][:]
-        self.input_local = self.input_root["global_index"][:]
-        self.input_indices = self.input_root["indices"][:]
-
-        self.input_bucket_keys = list(
-            self.input_root.attrs["bucket_keys"]
+    def _dataloader(self, dataset):
+        return DataLoader(
+            dataset,
+            batch_size=self.batch_size,
+            num_workers=12,
+            pin_memory=True,
+            prefetch_factor=8,
+            collate_fn=self.pad_collate_fn_3d,
         )
 
-        self.input_buckets = {
-            i: self.input_data[key]
-            for i, key in enumerate(self.input_bucket_keys)
-        }
+    def train_dataloader(self):
+        return self._dataloader(self.train_dataset)
 
-        # -------------------------------------------------
-        # Load target dataset (implicit solvent)
-        # -------------------------------------------------
+    def val_dataloader(self):
+        return self._dataloader(self.val_dataset)
 
-        self.target_root = zarr.open(target_zarr_path, mode="r")
+    def predict_dataloader(self):
+        if not hasattr(self, "predict_dataset"):
+            self.setup("predict")
+        return self._dataloader(self.predict_dataset)
 
-        self.target_data = self.target_root["data"]
-        self.target_bucket = self.target_root["global_bucket"][:]
-        self.target_local = self.target_root["global_index"][:]
-        self.target_indices = self.target_root["indices"][:]
+    def pad_collate_fn_3d(self, batch):
+        """Apply a shared random offset, then centre-pad to a patch-aligned cube."""
+        densities, indices = zip(*batch)
+        offsets = tuple(round(random.random() * (self.kernel_size - 1)) for _ in range(3))
+        padding = tuple(value for offset in offsets for value in (offset, 0))
+        shifted = [F.pad(density, padding) for density in densities]
+        max_size = max(max(density.shape) for density in shifted)
+        size = max_size + (-max_size % self.kernel_size)
+        result = densities[0].new_zeros((len(batch), 1, size, size, size))
 
-        self.target_bucket_keys = list(
-            self.target_root.attrs["bucket_keys"]
-        )
-
-        self.target_buckets = {
-            i: self.target_data[key]
-            for i, key in enumerate(self.target_bucket_keys)
-        }
-
-        # -------------------------------------------------
-        # Build lookup tables
-        # -------------------------------------------------
-
-        input_lookup = {
-            idx: i
-            for i, idx in enumerate(self.input_indices)
-        }
-
-        target_lookup = {
-            idx: i
-            for i, idx in enumerate(self.target_indices)
-        }
-
-        common_indices = np.array(
-            sorted(set(input_lookup) & set(target_lookup))
-        )
-
-        print(
-            f"Found {len(common_indices)} paired molecules "
-            f"({len(self.input_indices)} input, "
-            f"{len(self.target_indices)} target)"
-        )
-
-        self.input_order = np.array(
-            [input_lookup[i] for i in common_indices],
-            dtype=np.int64,
-        )
-
-        self.target_order = np.array(
-            [target_lookup[i] for i in common_indices],
-            dtype=np.int64,
-        )
-
-        self.indices = common_indices
-
-        self.N = len(common_indices)
-
-        self.chunk_size = chunk_size
-        self.shuffle = shuffle
-        self.seed = seed
-
-        self.order = np.arange(self.N)
-
-        self._reshuffle(epoch=0)
-
-    def _reshuffle(self, epoch):
-
-        rng = np.random.default_rng(self.seed + epoch)
-
-        if not self.shuffle:
-            self.order = np.arange(self.N)
-            return
-
-        order = rng.permutation(self.N)
-
-        # Sort locally by INPUT bucket to reduce random reads
-        chunked = []
-
-        for i in range(0, self.N, self.chunk_size):
-
-            chunk = order[i:i + self.chunk_size]
-
-            chunk = sorted(
-                chunk,
-                key=lambda x: self.input_bucket[
-                    self.input_order[x]
-                ],
+        for row, density in enumerate(shifted):
+            region = tuple(
+                slice((size - length) // 2, (size - length) // 2 + length)
+                for length in density.shape
             )
+            result[row, 0][region] = density
 
-            chunked.extend(chunk)
-
-        self.order = np.array(chunked)
-
-    def set_epoch(self, epoch):
-        self._reshuffle(epoch)
-
-    def __len__(self):
-        return self.N
-
-    def __getitem__(self, idx):
-
-        pair_idx = self.order[idx]
-
-        # -------------------------------
-        # Input (vacuum)
-        # -------------------------------
-
-        input_real = self.input_order[pair_idx]
-
-        input_bucket = self.input_bucket[input_real]
-        input_local = self.input_local[input_real]
-
-        input_tensor = torch.from_numpy(
-            self.input_buckets[input_bucket][input_local]
-        )
-
-        # -------------------------------
-        # Target (implicit solvent)
-        # -------------------------------
-
-        target_real = self.target_order[pair_idx]
-
-        target_bucket = self.target_bucket[target_real]
-        target_local = self.target_local[target_real]
-
-        target_tensor = torch.from_numpy(
-            self.target_buckets[target_bucket][target_local]
-        )
-
-        return (
-            input_tensor,
-            target_tensor,
-            torch.tensor(self.indices[pair_idx]),
-        )
+        return result, [index.item() for index in indices]

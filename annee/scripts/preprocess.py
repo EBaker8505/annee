@@ -1,248 +1,250 @@
-import json
-import math
-from pathlib import Path
-from collections import defaultdict
-
-import numpy as np
-import zarr
-from tqdm import tqdm
+"""Convert DTU QM9-VASP tar archives to ANNEE's bucketed Zarr datasets."""
 
 import argparse
+from collections import defaultdict
+from io import BytesIO
+import json
+import math
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+import warnings
 
-def shape_to_key(shape):
-    return "x".join(map(str, shape))
-
-
-def round_up_to_multiple(value, multiple):
-    return int(math.ceil(value / multiple) * multiple)
-
-
-def pad_tensor_to_multiple(
-    tensor,
-    multiple=12,
-    pad_value=0.0,
-):
-    """
-    Pad a 3D tensor so each dimension is a multiple of `multiple`.
-    """
-
-    padded_shape = [
-        round_up_to_multiple(dim, multiple)
-        for dim in tensor.shape
-    ]
-
-    pad_width = []
-
-    for original, padded in zip(tensor.shape, padded_shape):
-
-        total_pad = padded - original
-
-        pad_before = total_pad // 2
-        pad_after = total_pad - pad_before
-
-        pad_width.append((pad_before, pad_after))
-
-    return np.pad(
-        tensor,
-        pad_width=pad_width,
-        mode="constant",
-        constant_values=pad_value,
-    )
+import lz4.frame
+import numpy as np
+import zarr
 
 
-def write_split_to_zarr(
-    samples,
-    output_path,
-    chunk_size=128,
-):
-    """
-    samples: list[(tensor, idx)]
-    """
-
-    buckets = defaultdict(list)
-
-    for tensor, idx in samples:
-        buckets[shape_to_key(tensor.shape)].append((tensor, idx))
-
-    print(f"Writing {len(samples)} samples to {output_path}")
-    print(f"Total buckets: {len(buckets)}")
-
-    root = zarr.open(output_path, mode="w")
-    data_group = root.create_group("data")
-
-    global_map_bucket = []
-    global_map_index = []
-    global_indices = []
-
-    for bucket_id, (key, bucket_samples) in enumerate(buckets.items()):
-
-        print(
-            f"Bucket {bucket_id}: "
-            f"{key} "
-            f"({len(bucket_samples)} samples)"
-        )
-
-        tensors, indices = zip(*bucket_samples)
-
-        tensors = np.stack(tensors)
-        indices = np.asarray(indices, dtype=np.int32)
-
-        shape = tensors.shape
-
-        zarr_array = data_group.create_dataset(
-            key,
-            shape=shape,
-            chunks=(min(chunk_size, shape[0]), *shape[1:]),
-            dtype=tensors.dtype,
-        )
-
-        zarr_array[:] = tensors
-
-        for local_idx in range(len(tensors)):
-            global_map_bucket.append(bucket_id)
-            global_map_index.append(local_idx)
-            global_indices.append(indices[local_idx])
-
-    root.create_array(
-        "global_bucket",
-        data=np.asarray(global_map_bucket, dtype=np.int32),
-        chunks=True,
-    )
-
-    root.create_array(
-        "global_index",
-        data=np.asarray(global_map_index, dtype=np.int32),
-        chunks=True,
-    )
-
-    root.create_array(
-        "indices",
-        data=np.asarray(global_indices, dtype=np.int32),
-        chunks=True,
-    )
-
-    root.attrs["bucket_keys"] = list(buckets.keys())
-
-    print(f"Finished writing {output_path}")
-    print(f"Total samples: {len(global_indices)}")
+SPLIT_NAMES = ("train", "val", "test")
+CHGCAR_NAME = re.compile(r"([0-9]+)\.CHGCAR(\.lz4)?", re.IGNORECASE)
+MAX_INDEX = np.iinfo(np.int32).max
 
 
-def build_zarr_datasets_from_smiles_npy(
-    density_dir,
-    splits_json,
-    train_output_path,
-    val_output_path,
-    chunk_size=128,
-    pad_multiple=12,
-):
-    """
-    Parameters
-    ----------
-    density_dir
-        Directory containing files:
+def load_splits(path):
+    with path.open(encoding="utf-8") as stream:
+        raw = json.load(stream)
+    if not isinstance(raw, dict):
+        raise ValueError("splits.json must contain an object with train, validation and test lists")
+    if "val" in raw and "validation" in raw:
+        raise ValueError("Use either 'val' or 'validation' in splits.json")
 
-            CCO.npy
-            CCN.npy
-            c1ccccc1.npy
-            ...
-
-    smiles_to_index_json
-        JSON mapping smiles -> dataset index
-
-        {
-            "CCO": 0,
-            "CCN": 1,
-            ...
-        }
-
-    splits_json
-        Same split file as before:
-
-        {
-            "train": [...],
-            "validation": [...]
-        }
-    """
-
-    density_dir = Path(density_dir)
-
-    with open(splits_json, "r") as f:
-        splits = json.load(f)
+    split_by_index = {}
+    for split in SPLIT_NAMES:
+        key = "validation" if split == "val" and "validation" in raw else split
+        indices = raw.get(key)
+        if not isinstance(indices, list) or not indices:
+            raise ValueError(f"Split '{key}' must be a nonempty list of zero-based molecule indices")
+        for index in indices:
+            if type(index) is not int or not 0 <= index <= MAX_INDEX:
+                raise ValueError(f"Invalid molecule index in split '{key}': {index!r}")
+            if index in split_by_index:
+                raise ValueError(f"Repeated molecule index {index} in split '{key}'")
+            split_by_index[index] = split
+    return split_by_index
 
 
-    train_indices = set(splits["train"])
-    val_indices = set(splits["validation"])
+def read_chgcar(payload):
+    """Read the first CHGCAR grid as electrons per cubic angstrom in x, y, z order."""
+    with BytesIO(payload) as stream:
+        stream.readline()  # POSCAR comment
+        scale = np.array(stream.readline().split(), dtype=np.float64)
+        cell = np.array([stream.readline().split() for _ in range(3)], dtype=np.float64)
+        if cell.shape != (3, 3) or scale.size not in (1, 3):
+            raise ValueError("Invalid CHGCAR lattice header")
+        determinant = abs(float(np.sum(cell[0] * np.cross(cell[1], cell[2]))))
+        if not np.isfinite(determinant) or determinant == 0:
+            raise ValueError("Invalid CHGCAR cell volume")
+        if scale.size == 1 and scale[0] < 0:
+            volume = -float(scale[0])  # Negative scalar specifies the target cell volume.
+        else:
+            if (scale <= 0).any():
+                raise ValueError("CHGCAR lattice scale must be nonzero")
+            volume = determinant * float(np.prod(np.broadcast_to(scale, (3,))))
+        if not np.isfinite(volume) or volume <= 0:
+            raise ValueError("Invalid CHGCAR cell volume")
 
-    print(f"Train indices: {len(train_indices)}")
-    print(f"Validation indices: {len(val_indices)}")
+        species_or_counts = stream.readline().split()
+        counts = species_or_counts
+        if not all(token.isdigit() for token in species_or_counts):
+            counts = stream.readline().split()
+        counts = list(map(int, counts))
+        atoms = sum(counts)
+        if atoms <= 0 or any(count < 0 for count in counts):
+            raise ValueError("Invalid CHGCAR atom counts")
 
-    train_samples = []
-    val_samples = []
+        coordinate_mode = stream.readline().strip().lower()
+        if coordinate_mode.startswith(b"s"):
+            coordinate_mode = stream.readline().strip().lower()
+        if coordinate_mode[:1] not in (b"d", b"c", b"k"):
+            raise ValueError("Missing CHGCAR coordinate mode")
+        for _ in range(atoms):
+            if len(stream.readline().split()) < 3:
+                raise ValueError("Incomplete CHGCAR atom positions")
 
-    npy_files = sorted(density_dir.glob("*.npy"))
+        grid_line = stream.readline()
+        while grid_line and not grid_line.strip():
+            grid_line = stream.readline()
+        shape = tuple(map(int, grid_line.split()))
+        if len(shape) != 3 or min(shape) < 1:
+            raise ValueError(f"Invalid CHGCAR grid dimensions: {shape}")
+        start = stream.tell()
 
-    print(f"Found {len(npy_files)} density files")
-
-    for i, npy_file in tqdm(enumerate(npy_files)):
-
+    end = payload.find(b"augmentation occupancies", start)
+    body = payload[start:] if end == -1 else payload[start:end]
+    if b"D" in body or b"d" in body:
+        body = body.replace(b"D", b"E").replace(b"d", b"e")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
         try:
-            idx = int(npy_file.stem)
-        except:
-            idx = i
-        
-        tensor = np.load(npy_file)
+            values = np.fromstring(body, sep=" ", dtype=np.float64)
+        except DeprecationWarning as exc:
+            raise ValueError("Malformed number in CHGCAR density grid") from exc
+    expected = math.prod(shape)
+    if values.size != expected:
+        raise ValueError(f"CHGCAR grid {shape} requires {expected} values, found {values.size}")
+    values /= volume
+    density = values.astype(np.float32)
+    if not np.isfinite(density).all():
+        raise ValueError("CHGCAR grid contains nonfinite densities")
+    return density.reshape(shape, order="F")
 
-        tensor = np.asarray(tensor, dtype=np.float32)
 
-        tensor = pad_tensor_to_multiple(
-            tensor,
-            multiple=pad_multiple,
-            pad_value=0.0,
-        )
+def pad_density(density, multiple):
+    padding = []
+    for size in density.shape:
+        total = -size % multiple
+        padding.append((total // 2, (total + 1) // 2))
+    return np.pad(density, padding)
 
-        if idx in train_indices:
-            train_samples.append((tensor, idx))
 
-        elif idx in val_indices:
-            val_samples.append((tensor, idx))
+def create_array(group, name, shape, chunks, dtype):
+    create = group.create_array if hasattr(group, "create_array") else group.create_dataset
+    return create(name, shape=shape, chunks=chunks, dtype=dtype)
 
-    print(f"Collected {len(train_samples)} train samples")
-    print(f"Collected {len(val_samples)} validation samples")
 
-    write_split_to_zarr(
-        train_samples,
-        train_output_path,
-        chunk_size=chunk_size,
-    )
+class BucketWriter:
+    def __init__(self, path):
+        self.root = zarr.open_group(str(path), mode="w-")
+        self.data = self.root.create_group("data")
+        self.buckets = {}
+        self.rows = defaultdict(list)
 
-    write_split_to_zarr(
-        val_samples,
-        val_output_path,
-        chunk_size=chunk_size,
-    )
+    def add(self, index, density):
+        key = "x".join(map(str, density.shape))
+        if key not in self.buckets:
+            self.buckets[key] = create_array(
+                self.data, key, (0, *density.shape), (1, *density.shape), np.float32,
+            )
+        bucket = self.buckets[key]
+        local_index = bucket.shape[0]
+        bucket.append(density[np.newaxis, ...], axis=0)
+        self.rows[key].append((index, local_index))
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--out_path",
-                    type=str)
-parser.add_argument("--densities_path",
-                    type=str)
-parser.add_argument("--splits_path",
-                    type=str)
-args: argparse.Namespace = parser.parse_args()
+    def finish(self):
+        # Match the LMDB converter's logical ordering after it sorts by molecule index.
+        keys = sorted(self.rows, key=lambda key: min(self.rows[key])[0])
+        records = [
+            (bucket_id, local_index, index)
+            for bucket_id, key in enumerate(keys)
+            for index, local_index in sorted(self.rows[key])
+        ]
+        table = np.asarray(records, dtype=np.int32)
+        for name, column in zip(("global_bucket", "global_index", "indices"), table.T):
+            create_array(self.root, name, column.shape, (min(len(column), 8192),), column.dtype)[:] = column
+        self.root.attrs["bucket_keys"] = keys
+        return len(records), len(keys)
 
-out_path = args.out_path
-densities_path = args.densities_path
-splits_path = args.splits_path
 
-train_output_path = out_path + "/train_data"
-val_output_path = out_path + "/val_data"
+def read_archives(archives, split_by_index, writers, pad_multiple):
+    seen = set()
+    for number, archive_path in enumerate(archives, start=1):
+        print(f"[{number}/{len(archives)}] Reading {archive_path.name}", flush=True)
+        with tarfile.open(archive_path, mode="r:") as archive:
+            for member in archive:
+                match = CHGCAR_NAME.fullmatch(PurePosixPath(member.name).name)
+                if not member.isfile() or match is None:
+                    continue
+                index = int(match[1]) - 1
+                if index not in split_by_index:
+                    continue
+                if index in seen:
+                    raise ValueError(f"Duplicate molecule index {index} in {archive_path.name}: {member.name}")
+                try:
+                    with archive.extractfile(member) as stream:
+                        payload = stream.read()
+                    if match[2]:
+                        payload = lz4.frame.decompress(payload)
+                    density = pad_density(read_chgcar(payload), pad_multiple)
+                except (EOFError, OSError, RuntimeError, ValueError) as exc:
+                    raise ValueError(f"{archive_path.name}: {member.name}: {exc}") from exc
+                writers[split_by_index[index]].add(index, density)
+                seen.add(index)
+    return seen
 
-# Example usage
-build_zarr_datasets_from_smiles_npy(
-    density_dir=densities_path,
-    splits_json=splits_path,
-    train_output_path=train_output_path,
-    val_output_path=val_output_path,
-    chunk_size=128,
-    pad_multiple=12,
-)
+
+def build_dataset(tar_dir, splits_path, out_path, pad_multiple=12, allow_missing=False):
+    archives = sorted(path for path in tar_dir.glob("*.tar") if path.is_file())
+    if not archives:
+        raise FileNotFoundError(f"No .tar files found in {tar_dir}")
+    if pad_multiple < 1:
+        raise ValueError("pad_multiple must be positive")
+    split_by_index = load_splits(splits_path)
+
+    destinations = {split: out_path / f"{split}_data" for split in SPLIT_NAMES}
+    out_path.mkdir(parents=True, exist_ok=True)
+    for path in destinations.values():
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"Output already exists: {path}")
+
+    with TemporaryDirectory(prefix=".annee-zarr-", dir=out_path) as temp:
+        staged = {split: Path(temp) / path.name for split, path in destinations.items()}
+        writers = {split: BucketWriter(path) for split, path in staged.items()}
+        seen = read_archives(archives, split_by_index, writers, pad_multiple)
+        messages = []
+        for split, writer in writers.items():
+            missing = sorted(index for index, name in split_by_index.items() if name == split and index not in seen)
+            if missing:
+                messages.append(f"{split}: {len(missing)} missing indices (first 10: {missing[:10]})")
+            if not writer.rows:
+                raise ValueError(f"No densities found for the '{split}' split. " + " | ".join(messages))
+        if messages:
+            detail = " | ".join(messages)
+            if not allow_missing:
+                raise ValueError(f"Missing requested CHGCAR files. {detail}")
+            print(f"Warning: {detail}", file=sys.stderr)
+
+        counts = {split: writer.finish() for split, writer in writers.items()}
+        published = []
+        try:
+            for split, path in destinations.items():
+                if path.exists() or path.is_symlink():
+                    raise FileExistsError(f"Output already exists: {path}")
+                staged[split].rename(path)
+                published.append(split)
+        except OSError:
+            for split in reversed(published):
+                destinations[split].rename(staged[split])
+            raise
+
+    for split, (samples, buckets) in counts.items():
+        print(f"{destinations[split]}: {samples} densities in {buckets} shape buckets")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tar_dir", "--densities_path", type=Path, required=True, help="Directory of DTU .tar files.")
+    parser.add_argument("--splits_path", type=Path, required=True, help="JSON with train, validation, and test indices.")
+    parser.add_argument("--out_path", type=Path, required=True, help="Parent directory for the three Zarr splits.")
+    parser.add_argument("--pad_multiple", type=int, default=12, help="Round each grid axis up to this multiple.")
+    parser.add_argument("--allow_missing", action="store_true", help="Report and omit missing indices from nonempty splits.")
+    args = parser.parse_args()
+    try:
+        build_dataset(args.tar_dir, args.splits_path, args.out_path, args.pad_multiple, args.allow_missing)
+    except (OSError, tarfile.TarError, ValueError) as exc:
+        parser.exit(1, f"Preprocessing failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

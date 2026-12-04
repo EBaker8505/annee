@@ -1,0 +1,33 @@
+name: annee
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.12
+  - pip
+  - numpy<2
+  - scipy
+  - pandas
+  - matplotlib
+  - scikit-learn
+  - rdkit
+  - lightning
+  - zarr<3
+  - pyyaml
+  - tqdm
+
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu132
+      - torch==2.14.1
+      - torchvision==0.29.1
+      - torch-geometric
+      - ase
+      - lmdb
+      - pymatgen
+      - mp-pyrho
+      - scikit-image
+      - plotly
+      - kaleido
+      - pyarrow
+      - huggingface-hub
+      - wandb

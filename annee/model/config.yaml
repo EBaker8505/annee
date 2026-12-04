@@ -8,7 +8,8 @@ model:
   kernel_size: 24
   latent_dim: 512
   max_input_size: 128
-  num_of_downstream_heads: 12
+  num_of_downstream_heads: 20
+  downstream_heads: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
   num_pool_tokens: 1
   num_transformer_blocks: 12
   num_transformer_heads: 8
@@ -18,16 +19,19 @@ model:
   project : false
 train:
   accumulation: 1
-  aug: 5
+  aug: 1
   batch_size: 16
   downstream_weight: 1
   epochs: 1000
   gamma: 0.99
-  learning_rate_compressor: 0.000005
+  kld_weight: 0
+  learning_rate_compressor: 0.000002
   learning_rate_downstream: 0.000001
+  mode: Finetuning
+  shuffle_buffer: 40000
   take_log: false
   warmup_time: 1
   contrastive_temperature : 100
   new_params : true
+  sample_uniform : false
   contrastive_loss : "InfoNCE"
-

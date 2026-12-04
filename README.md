@@ -1,21 +1,58 @@
-# ANNEE
-Autoencoding Neural Network for Encoding on Electron density (ANNEE)
+# ANNEE density pipeline
 
-Here we present a transformer encoder/decoder model with architecture shown below:
+This pipeline converts the public QM9 VASP electron densities into Zarr datasets, trains ANNEE, and runs predictions from a Lightning checkpoint.
 
-![ANNEE-Form Architecture](ANNEEArchitecture.png)
+## Get the data
 
-The model is trained on the QM9 dataset. Electron densities used in this study are available here: https://data.dtu.dk/articles/dataset/QM9_Charge_Densities_and_Energies_Calculated_with_VASP/16794500. 
+Download the QM9 charge density archives from the [DTU dataset page](https://data.dtu.dk/articles/dataset/QM9_Charge_Densities_and_Energies_Calculated_with_VASP/16794500). Save the .tar files together in one directory. The archive members are LZ4-compressed CHGCAR files.
 
-Once unpacked, the densities should be converted to a zarr bucket dataset using the preprocess.py file
+If a data.dtu.dk/ndownloader link returns an empty file, try the Figshare downloader host with the same file ID:
 
-inference.py is intended both to produce predictions of molecular properties, as well as generate latent embeddings for molecules and returns both. The usage is: 
+```bash
+wget -c https://ndownloader.figshare.com/files/31062047
+```
 
-python inference.py \
---data_path PATH_TO_ZARR_DATASET \
---model_path PATH_TO_MODEL_CHECKPOINT \
---values_path PATH_TO_TRUE_PREDICTION_VALUES \
---config_path PATH_TO_CONFIG.YAML \
---out_string STRING_TO_NAME_OUTPUT.PT_FILE 
+Download the split JSON from the dataset page as well. It must contain zero-based molecule indices for train, validation (or val), and test.
 
-inference.py will evaluate the VALIDATION split only of a dataset provided in the zarr bucket format
+## Preprocess
+
+Install the dependencies used by the scripts, including PyTorch, PyTorch Lightning, NumPy, pandas, PyYAML, Zarr, and lz4. Training also logs to Weights & Biases, so configure its login before training.
+
+Run preprocessing with the archive directory, split JSON, and output directory:
+
+```bash
+python scripts/preprocess.py \
+  --tar_dir /path/to/dtu_tar_files \
+  --splits_path /path/to/splits.json \
+  --out_path /path/to/annee_data
+```
+
+This creates train_data, val_data, and test_data in the output directory. Each split is a bucketed Zarr dataset with the original molecule indices. Grid dimensions are centre-padded to multiples of 12 by default. Use --pad_multiple to change this. The script checks that all requested split indices were found. --allow_missing permits missing indices when each split still contains data.
+
+## Train
+
+Place the model configuration in config.yaml inside a configuration directory. Set the target column positions in model.downstream_heads to match the columns in the QM9 target CSV. The CSV row positions must match the molecule indices stored in Zarr.
+
+```bash
+python scripts/train.py \
+  --data_path /path/to/annee_data \
+  --values_path /path/to/qm9_values.csv \
+  --config_path /path/to/config_directory \
+  --name qm9-annee
+```
+
+Checkpoints are written to /path/to/config_directory/checkpoints. To initialize from a checkpoint with compatible weights, add --checkpoint_path /path/to/model.ckpt and set train.new_params appropriately in the config.
+
+## Inference
+
+Choose a saved checkpoint and a Zarr split. Inference saves predictions and embeddings to a PyTorch file:
+
+```bash
+python scripts/inference.py \
+  --data_path /path/to/annee_data \
+  --model_path /path/to/model.ckpt \
+  --split test \
+  --out_string /path/to/test_predictions.pt
+```
+
+--split accepts train, val, or test and defaults to val. Add --values_path /path/to/qm9_values.csv to include normalized reference targets in the output.
