@@ -43,6 +43,10 @@ python scripts/train.py \
 
 Checkpoints are written to /path/to/config_directory/checkpoints. To initialize from a checkpoint with compatible weights, add --checkpoint_path /path/to/model.ckpt and set train.new_params appropriately in the config.
 
+## Using existing checkpoints
+
+Best performing checkpoints are available at https://huggingface.co/EBaker883/ANNEE/tree/main/checkpoints. ANNEE and GRANNEE models are provided, GRANNEE code will be released here shortly.
+
 ## Inference
 
 Choose a saved checkpoint and a Zarr split. Inference saves predictions and embeddings to a PyTorch file:
